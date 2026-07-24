@@ -1,4 +1,4 @@
 interface:
-  display_name: "form-fwk-log-review"
-  short_description: "基于源码证据审查单个 form_fwk 高频日志点"
-  default_prompt: "使用 $form-fwk-log-review 以 REVIEW_ONLY 模式审查指定的 form_fwk 日志点。"
+  display_name: "form_fwk 日志簇联合审计"
+  short_description: "以单点为入口联合审计 form_fwk 关联日志簇"
+  default_prompt: "使用 $form-fwk-log-review 从指定日志点发现有限关联日志簇，生成联合优化方案并重算修改后覆盖。"
