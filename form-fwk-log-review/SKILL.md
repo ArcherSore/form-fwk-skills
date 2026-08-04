@@ -1,6 +1,6 @@
 ---
 name: form-fwk-log-review
-description: 根据文件路径和行号，以单个 form_fwk HILOG 日志点为入口进行只读源码审计；建立当前函数及有限直接调用链的关联日志簇，区分生产事实、调试事实和非日志结果通道，再联合生成 DELETE、DEMOTE_TO_DEBUG、SHORTEN、RATE_LIMIT_OR_AGGREGATE、MERGE、MOVE_OR_ADD 或 KEEP 方案并重算修改后覆盖。当用户要求高频日志减量、入口/出口合并、循环汇总、父子层级归属、同步错误传播去重、IPC/异步边界审查或替代覆盖验证时使用。
+description: 根据文件路径和行号，以单个 form_fwk HILOG 日志点为入口进行只读源码审计；在内部建立有限日志清单、事实义务、IPC/路径证据和联合动作并机械校验，默认只向用户交付简体中文修改方案。当用户要求高频日志减量、入口/出口合并、循环汇总、父子层级归属、同步错误传播去重、IPC/异步边界审查或替代覆盖验证时使用。
 ---
 
 # form_fwk 日志联合审查
@@ -20,16 +20,17 @@ description: 根据文件路径和行号，以单个 form_fwk HILOG 日志点为
 ### Gate 1：SOURCE_INVENTORY
 
 1. 完整读取 [cluster-audit.md](references/cluster-audit.md)。
-2. 逐条列出目标函数、直接返回 helper、直接 caller 以及已触发 IPC/异步边界的 HILOG。一个宏占一行，不得用行号范围合并。
-3. 每条归入 `MUST_INCLUDE / EVIDENCE_ONLY / EXCLUDE`；`MUST_INCLUDE` 必须获得唯一 `LOG-n`。
+2. 逐条列出目标函数的全部 HILOG；只列与当前未决事实、字段、覆盖或边界映射直接相关的 helper、caller、IPC/异步 HILOG。一个宏占一行，不得用行号范围合并。
+3. 每条归入 `ACTION_CANDIDATE / CONTROL_EVIDENCE / EXCLUDE`。只有满足候选硬门槛的日志获得 `LOG-n`，用户目标固定为 `LOG-1`；路径存在本身不是候选理由。
 4. 输出 `INVENTORY_RECONCILIATION`。任一适用 scope 的 `FOUND != CLASSIFIED` 时停止，不得进入事实卡。
 
 ### Gate 2：FACT_BASIS
 
-1. 对每个 `LOG-n` 建立事实卡，但不选动作。
+1. 只对 `ACTION_CANDIDATE` 的每个 `LOG-n` 建立事实卡，但不选动作。
 2. 事实义务只允许 `PRODUCTION_REQUIRED / DEBUG_ONLY / NO_LOG_REQUIRED / UNKNOWN`。
-3. `PRODUCTION_REQUIRED` 必须同时提供受限枚举的 `OBLIGATION_BASIS`、源码证据和缺失后果；`DEBUG_ONLY` 必须提供受限枚举的 `DEBUG_VALUE`。
-4. 字段唯一、当前是 INFO、处于成功分支、只含请求输入/容器数量或函数返回成功，均不能单独支撑 `PRODUCTION_REQUIRED`。
+3. `PRODUCTION_REQUIRED` 必须同时提供受限枚举的 `OBLIGATION_BASIS`、源码证据和缺失后果；对象字段不是独立义务，`IMPORTANT_STATE_CHANGE` 必须通过四项完成观察闸门。
+4. `DEBUG_ONLY` 必须提供受限枚举的 `DEBUG_VALUE` 和对应格式的 `DEBUG_PROOF`；值为 `NONE`、通用 entry/call/success、无对象键循环或紧邻完整 ERROR 的重复 helper DEBUG 均不通过。
+5. 字段唯一、当前是 INFO、处于成功分支、只含请求输入/容器数量或函数返回成功，均不能单独支撑 `PRODUCTION_REQUIRED`。
 
 ### 简单日志快速路径
 
@@ -51,30 +52,31 @@ Gate 2 完成后填写 `FAST_PATH_CHECK`。以下全部为 `PASS` 才可设置 `
 3. 原始事务返回、wire data/status 分支、发送 wrapper、handler return、reply 或回调结果是否可能选择、映射、改写或忽略？
 4. 发送、入队、受理与真实执行完成是否分离？
 
-任一答案为“是”或“未知”时，完整读取 [ipc-boundaries.md](references/ipc-boundaries.md)，填写 `IPC_MATRIX` 和适用的 `PATH_REACHABILITY`。一个单元格未知时保留 `UNKNOWN`，不得凭 IPC 常识补齐。
+任一答案为“是”或“未知”时，完整读取 [ipc-boundaries.md](references/ipc-boundaries.md)，填写 `IPC_MATRIX`。只有方案依赖 wrapper/caller HILOG 提供覆盖时才填写 `PATH_REACHABILITY`；多个非 OK return 本身不触发该表。一个单元格未知时保留 `UNKNOWN`，不得凭 IPC 常识补齐。
 
 `TF_SYNC` 只证明该次入站事务同步；仍需检查 handler 内两条普通调用边中的 Post/Schedule/Queue/callback/`TF_ASYNC`。
 
 ### Gate 4：OWNERSHIP_AND_ACTION
 
 1. 簇和路径固定后，完整读取 [decision-rules.md](references/decision-rules.md)。
-2. 先填 `FACT_OWNERSHIP`，为每项事实指定当前与修改后生产者；再填 `ACTION_TABLE`。
-3. 每个 `LOG-n` 在 `ACTION_TABLE` 中恰好出现一次。`DELETE` 必须通过五项闸门；被删除或降为 DEBUG 的日志不得成为生产事实的最终生产者。
+2. 先填 `FACT_OWNERSHIP`，为每项事实指定当前与修改后生产者；再填 `ACTION_TABLE`。`CONTROL_EVIDENCE` 不得进入动作表。
+3. 每个 `ACTION_CANDIDATE` 的 `LOG-n` 在 `ACTION_TABLE` 中恰好出现一次。`DELETE` 必须通过五项闸门；被删除或降为 DEBUG 的日志不得成为生产事实的最终生产者。
 4. 返回码、事件、状态、metric 和 trace 只能证明非日志可观察性；它们不是 HILOG 覆盖生产者。
 
 ### Gate 5：POST_CHANGE_AND_CONFIDENCE
 
 1. 同时实施全部动作：删除 `DELETE`，将 DEBUG 视为生产不可见，再逐路径重算覆盖。
-2. 覆盖依赖 wrapper/caller 时，枚举相关函数的全部非 OK return。任一 early return 绕过候选日志时，不得写 `GUARANTEED_COVERAGE`。
+2. 只有覆盖依赖 wrapper/caller HILOG 时，枚举相关函数的全部非 OK return。任一 early return 绕过候选日志时，不得写 `GUARANTEED_COVERAGE`。
 3. 填写 `CONFIDENCE_GATES`。结构核心项失败时修订报告或输出证据不足；只有所有适用项为 `PASS`，才能给 `HIGH`。
-4. 最后完整读取 [report-template.md](references/report-template.md)并按固定标题输出。
+4. 完整读取 [report-template.md](references/report-template.md)，在 `/tmp` 临时目录写内部草稿；默认不向用户输出或链接。
+5. 运行 `scripts/lint-audit-report.py <internal.md> --repo-root <repo> --generate-public <public.md>`。脚本成功后完整读取 [public-report-template.md](references/public-report-template.md)，默认只交付生成的简体中文公开报告。用户明确要求“完整审计证据”时才追加内部草稿。
 
 ## 范围与校验
 
-- 最多纳入 16 个日志点、距目标函数 2 条普通调用边。IPC matching interface/Proxy/Stub/handler 的最小 wire 映射不计为普通业务扩展，但不得借此扫描完整服务端调用图。
+- 最多距目标函数 2 条普通调用边。`ACTION_CANDIDATE` 只由 `cluster-audit.md` 的候选硬门槛产生，不设“填满额度”；IPC matching interface/Proxy/Stub/handler 的最小 wire 映射默认只是 `CONTROL_EVIDENCE`，不得借此扫描完整服务端调用图。
 - 到界时标记 `ANALYSIS_BOUND_REACHED`，列出截断关系；未纳入日志不得支持覆盖。
 - 不得用跨进程相似文本直接覆盖或合并另一侧日志。
 - 不得仅因用户称高频就限频；必须证明重复等价性和安全分组维度。
 - 未确认前提不得支撑激进首选；不安全动作只能是带条件替代方案。
 
-输出前将报告草稿传给 `scripts/lint-audit-report.py`。修复所有 `ERROR`后再交付；脚本只检查结构与自相矛盾，不替代源码语义审查。
+脚本退出码是 lint 的唯一真值；内部或公开文本不得自称 `report_lint: PASS`。修复所有 `ERROR` 后才可生成公开报告。脚本只检查结构、引用和自相矛盾，不替代源码语义审查。

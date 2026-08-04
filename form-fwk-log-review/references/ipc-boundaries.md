@@ -6,10 +6,10 @@
 
 | 必须检查 | 默认分类 | 停止条件 |
 | --- | --- | --- |
-| 接口声明、实现注入和 endpoint 绑定 | `EVIDENCE_ONLY` | 已证明当前实现，或保留未知并限制置信度 |
-| matching Proxy/Stub/handler、发送 wrapper、IPC framework wire 分支和 reply 读取 | `EVIDENCE_ONLY` | `IPC_MATRIX` 对适用样例已闭合 |
-| 边界两侧实际 HILOG 打印链 | 命中实际路径、提供覆盖或成为生产者时 `MUST_INCLUDE` | 每个相关路径的实际 HILOG 已确定 |
-| 异步受理、调度、执行、回调和状态更新 | 控制流为 `EVIDENCE_ONLY`，相关 HILOG 按事实归属 | 已确认各阶段谁观察什么 |
+| 接口声明、实现注入和 endpoint 绑定 | `CONTROL_EVIDENCE` | 已证明当前实现，或保留未知并限制置信度 |
+| matching Proxy/Stub/handler、发送 wrapper、IPC framework wire 分支和 reply 读取 | `CONTROL_EVIDENCE` | `IPC_MATRIX` 对适用样例已闭合 |
+| 边界两侧实际 HILOG 打印链 | 默认 `CONTROL_EVIDENCE`；只有命中候选硬门槛时才是 `ACTION_CANDIDATE` | 每个相关路径的实际 HILOG 已确定 |
+| 异步受理、调度、执行、回调和状态更新 | 控制流为 `CONTROL_EVIDENCE`，相关 HILOG 按事实归属 | 已确认各阶段谁观察什么 |
 
 不得因找到 matching Stub 就声称实现唯一。虚接口本身是检测信号；只有证明它不会改变当前动作、覆盖或可观察结果，才不限制置信度。
 
@@ -42,20 +42,20 @@ handler 的 `return result` 只是服务端输出候选，不等于客户端原�
 硬规则：
 
 1. 每个值必须有 `SOURCE_EVIDENCE`；无源码证据则写 `UNKNOWN`。
-2. `ACTUAL_HILOG` 只能引用 inventory 中已分配的 `LOG-n`或写 `NONE/UNKNOWN`。只有该列的日志进入打印链和覆盖计算。
+2. `ACTUAL_HILOG` 只能引用 inventory 中的 `LOG-n`（动作候选）、`INV-n`（控制证据），或写 `NONE/UNKNOWN`。只有该列的日志进入打印链；只有 `LOG-n` 能成为修改方案中的覆盖生产者。
 3. 任一会改变 IPC 覆盖或动作的单元格为 `UNKNOWN` 时，IPC 日志不得提供 `GUARANTEED_COVERAGE`，边界相关结论不高于 `MEDIUM`。
 4. 不为概念完整虚构样例；两个条件经过同一分支且产生相同结果时可合并，但需列出两个条件。
 
 ## 4. PATH_REACHABILITY
 
-当任一 wrapper/caller HILOG 被用作删除、降级或合并的覆盖理由时，枚举相关函数的全部非 OK return：
+只有当修改方案依赖 wrapper/caller HILOG 提供删除、降级或合并覆盖时，才枚举相关函数的全部非 OK return。仅因 IPC 路径存在多个非 OK return，不触发本表。
 
-| PATH_ID | FUNCTION | CONDITION | RETURN_VALUE | REACHED_LOGS | BYPASSES_CANDIDATE | CALLER_OBSERVES | SOURCE_EVIDENCE |
+| PATH_ID | FUNCTION | CONDITION | RETURN_VALUE | REACHED_HILOGS | BYPASSES_CANDIDATE | CALLER_OBSERVES | SOURCE_EVIDENCE |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 
 - remote/endpoint 缺失、序列化失败、原始事务失败、reply 解析失败和业务失败只在源码实际存在时列入；不固定预设样例。
 - 任一非 OK return 不经过候选覆盖日志，该候选对整个函数的覆盖就不是 `GUARANTEED_COVERAGE`。
-- 路径上的每个 HILOG 必须分别出现在 inventory；不得用一个位置范围代表多条日志。
+- `REACHED_HILOGS` 只能引用 inventory 中的 `LOG-n/INV-n` 或写 `NONE`。路径源码证据指向 HILOG 行时，该位置必须已在 inventory，且对应 ID 必须出现在 `REACHED_HILOGS`；不得用一个位置范围代表多条日志。
 
 ## 5. 异步阶段
 

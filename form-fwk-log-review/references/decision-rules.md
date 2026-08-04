@@ -21,15 +21,17 @@
 
 每个 `LOG-n` 恰好一行：
 
-| LOG_ID | ACTION | FINAL_LEVEL | FACT_IDS | DEPENDS_ON | DELETE_GATES | RATIONALE |
-| --- | --- | --- | --- | --- | --- | --- |
+| LOG_ID | ACTION | FINAL_LEVEL | FACT_IDS | DEPENDS_ON | DELETE_GATES | PUBLIC | CHANGE | RATIONALE |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
 
 `ACTION` 只允许：
 
 - 单日志：`DELETE / SHORTEN / DEMOTE_TO_DEBUG / RATE_LIMIT_OR_AGGREGATE / KEEP / NO_DECISION_INSUFFICIENT_EVIDENCE`
 - 联合：`MERGE / MOVE_OR_ADD`
 
-任何修改正文、字段、等级、频率或归属的方案都不是 `KEEP`。合并/移动必须在 `DEPENDS_ON` 列出被替代的 `LOG-n` 或新位置，在 `RATIONALE` 写明触发条件和保留字段。
+任何修改正文、字段、等级、频率或归属的方案都不是 `KEEP`。合并/移动必须在 `DEPENDS_ON` 列出被替代的 `LOG-n` 或新位置；`DELETE/DEMOTE_TO_DEBUG` 依赖替代生产者时也必须列出该 `LOG-n`。`PUBLIC` 对所有非 `KEEP` 和 `LOG-1` 写 `YES`；其他 `KEEP` 默认写 `NO`，只有“不修改”本身是关键结论时最多允许一条写 `YES`。`CHANGE` 用简体中文写可直接执行的修改；`RATIONALE` 用简体中文写最多两句话的源码理由。二者将直接生成公开报告，不得在生成后自由改写。
+
+`CONTROL_EVIDENCE` 不进入 `ACTION_TABLE`。动作表的 `LOG_ID` 集合必须与 inventory 的全部 `ACTION_CANDIDATE` 完全相等；不能用“已检查”代替动作，也不能给控制证据补虚构动作。
 
 ## 3. 动作选择顺序
 
@@ -77,7 +79,7 @@
 ## 6. 其他动作门槛
 
 - `SHORTEN`：事件、等级、字段和归属均正确，只删除宏已提供的函数/类/模块前缀、冗余 begin/end/successfully 或自然语言。改字段/归属时改用 `MERGE/MOVE_OR_ADD`。
-- `DEMOTE_TO_DEBUG`：只适用于 `DEBUG_ONLY` 且 `DEBUG_VALUE` 有效。“可能有用”、带参数、成对入口出口或“比删除安全”均不够；重复 DEBUG 或通用 call/success 应删除。
+- `DEMOTE_TO_DEBUG`：只适用于 `DEBUG_ONLY` 且 `DEBUG_PROOF` 通过对应硬门槛。“可能有用”、带参数、成对入口出口或“比删除安全”均不够；重复 DEBUG、通用 call/success、无稳定对象键的循环日志，以及紧邻完整生产 ERROR 的重复 helper DEBUG 应删除。
 - `RATE_LIMIT_OR_AGGREGATE`：必须同时证明循环/重试/回调重入/定时/重复投递会放大同一根因，且存在可区分独立故障的安全分组维度。不得编造时间窗。
 - `KEEP`：只当事实确需当前等级/频率生产，正文已紧凑，且合并、补字段、缩短、降级和限频均不更好。
 - `NO_DECISION_INSUFFICIENT_EVIDENCE`：明确会改变动作/生产者的未决问题，并证明已在范围内取证仍无法回答。`ANALYSIS_BOUND_REACHED` 不自动等于无结论；可给边界内保守方案，但不高于 `MEDIUM`。
