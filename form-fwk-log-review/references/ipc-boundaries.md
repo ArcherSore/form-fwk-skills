@@ -1,91 +1,70 @@
-# IPC、异步与回调边界
+# IPC、异步与路径边界
 
-只在 `SKILL.md` 四项最小探针任一答案为“是”或“未知”时读取。触发条件适用于目标的已审调用链；目标日志本身不必位于 Proxy/Stub。
+只在顶层四项探针任一为“是”或“未知”时读取。触发条件适用于已审调用链，目标日志不必位于 Proxy/Stub。
 
-## 目录
+## 1. 最小边界证据
 
-- [先闭合最小边界](#先闭合最小边界)
-- [同步 IPC 返回映射](#同步-ipc-返回映射)
-- [日志成员与生产者](#日志成员与生产者)
-- [异步与回调](#异步与回调)
-- [覆盖和置信度](#覆盖和置信度)
-
-## 先闭合最小边界
-
-按顺序检查并写入范围账本：
-
-| 必须检查 | 分类 | 停止条件 |
+| 必须检查 | 默认分类 | 停止条件 |
 | --- | --- | --- |
-| 最小接口声明：是否虚拟、`IRemoteProxy`、可注入或有多个实现 | `EVIDENCE_ONLY` | 已证明实际实现静态唯一，或记录未闭合并限制置信度 |
-| matching Proxy/Stub/handler、中间发送 wrapper 和 reply 路径 | 默认 `EVIDENCE_ONLY` | 事务、wrapper 映射、Stub return、reply 和客户端最终返回的映射闭合 |
-| 边界两侧实际打印链 | 提供覆盖、最终归属或处于目标实际打印链时为 `MUST_INCLUDE` | 每个相关失败样例的生产者已确定 |
-| 异步受理、执行、回调和状态更新 | 控制流默认 `EVIDENCE_ONLY`；相关日志按事实归属决定 | 已确认谁观察真实结果 |
+| 接口声明、实现注入和 endpoint 绑定 | `EVIDENCE_ONLY` | 已证明当前实现，或保留未知并限制置信度 |
+| matching Proxy/Stub/handler、发送 wrapper、IPC framework wire 分支和 reply 读取 | `EVIDENCE_ONLY` | `IPC_MATRIX` 对适用样例已闭合 |
+| 边界两侧实际 HILOG 打印链 | 命中实际路径、提供覆盖或成为生产者时 `MUST_INCLUDE` | 每个相关路径的实际 HILOG 已确定 |
+| 异步受理、调度、执行、回调和状态更新 | 控制流为 `EVIDENCE_ONLY`，相关 HILOG 按事实归属 | 已确认各阶段谁观察什么 |
 
-检测到虚接口或可替换 endpoint 后必须读取本文件。只有进一步证明实际 endpoint/实现静态唯一，联合方案才可能恢复 `HIGH`；未证明前整体不高于 `MEDIUM`。
+不得因找到 matching Stub 就声称实现唯一。虚接口本身是检测信号；只有证明它不会改变当前动作、覆盖或可观察结果，才不限制置信度。
 
-## 同步 IPC 返回映射
+## 2. OpenHarmony wire 分支门槛
 
-将原始事务返回、发送 wrapper 返回或代理返回值命名为“传输失败”前，逐项回答：
+handler 的 `return result` 只是服务端输出候选，不等于客户端原始事务返回值。必须继续读取适用 IPC backend/版本的 reply-data/status 选择与客户解析分支。
 
-1. 代理调用的是原始 `Remote()->SendRequest` 还是 wrapper；如果是 wrapper，**必须读完 wrapper 实现**，记录原始值如何被保留、映射或改写；
-2. 客户端事务调用直接返回什么；
-3. Stub handler 返回 `ERR_OK`、框架错误还是业务结果；
-4. 业务结果是否写入 reply；
-5. 客户端最终返回事务值、wrapper 映射值、reply 值还是其中某个；
-6. 同一业务结果是否同时经 Stub return 和 reply 传播；
-7. 调用方是否检查、映射或忽略该值。
+在当前 OpenHarmony native Binder 实现中，发送 reply 时先检查 `MessageParcel::GetDataSize()`：
 
-Stub 直接返回业务结果时，该值会经过客户端发送 helper，helper 不能被标成纯传输生产者。Stub 同时 return 并写入相同 reply 时，两个通道重叠，不能伪装成独立根因。
+- reply data 非空时发送 parcel data，handler status 不通过 `TF_STATUS_CODE` 分支发送；
+- reply data 为空且 status 可用时才发送 `TF_STATUS_CODE`；
+- 客户收到 `TF_STATUS_CODE` 时，原始事务返回该 status；收到普通 reply data 时，原始事务返回表示事务成功，业务结果必须从 reply 解析。
 
-建立一张分支映射表，每行是一个源码中实际存在的样例，列至少包含：
+上述只是框架规则，不是对当前项目路径的预置结论。报告必须证明适用的 backend/版本与实际分支；框架源码不可用或版本可能改变语义时写 `UNKNOWN`。
 
-| 样例 | handler 返回 | reply 内容/写入结果 | 原始事务返回 | wrapper 输出 | 代理最终返回 | 客户可观察结果 |
-| --- | --- | --- | --- | --- | --- | --- |
+在 wire 分支已证明前，禁止声称：
 
-每个单元格必须由已读源码支持；不知道则写 `UNKNOWN`，不得用常见 IPC 语义补齐。代理不读 reply 只能证明 reply 不是它的结果来源，不能单独证明失败被保留、吞掉或转换。停止条件是实际 wrapper、handler 返回、reply 和代理最终返回已全部闭合；未闭合时保留 `UNKNOWN` 并限制置信度。
+- handler result 必然经过客户发送 wrapper；
+- handler return 和 reply 必然是两个同时传播的通道；
+- wrapper HILOG 必然被远端业务非 OK 触发；
+- Proxy 不读 reply 就必然保留、吞掉或转换业务失败。
 
-匹配实现未知、接口可替换、endpoint 绑定不唯一或仓外实现会改变语义时，明确当前映射只适用于已读实现；不要猜测其他实现。
+## 3. IPC_MATRIX
 
-## 日志成员与生产者
+每行只写一个源码中实际存在的结果样例：
 
-- 目标是 Proxy/Stub 无字段 `start/end/call`：纳入本方法真实序列化、发送、reply 读取/反序列化失败，以及 matching endpoint 的对称弱轨迹。两侧弱轨迹可分别删除但不互相覆盖。
-- 入口本身是错误传播日志，或动作依赖同步重复链：闭合 helper → wrapper → 稳定业务边界，最多保留一个准确技术/IPC 生产者和一个稳定业务生产者。
-- 仅用于确认映射的服务端日志保持 `EVIDENCE_ONLY`；只有提供必要覆盖、成为最终归属候选或位于目标侧实际打印链时才获得 `LOG-n`。
-- 跨进程服务端日志不能覆盖客户端日志，也不计入客户端“两条生产者”上限。
-- 业务生产者必须覆盖所有已知实现；存在未闭合的非代理/可注入实现时，具体 Proxy 日志不能替代稳定业务边界。
+| SAMPLE_ID | CONDITION | REPLY_DATA | WIRE_BRANCH | HANDLER_RETURN | RAW_TRANSACTION_RETURN | WRAPPER_RETURN | PROXY_READS_REPLY | PROXY_FINAL_RESULT | ACTUAL_HILOG | SOURCE_EVIDENCE |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 
-至少模拟实际存在的样例：
+硬规则：
 
-- 参数/序列化失败；
-- 事务调用非零；
-- 远端业务非零；
-- reply 读取/反序列化失败。
+1. 每个值必须有 `SOURCE_EVIDENCE`；无源码证据则写 `UNKNOWN`。
+2. `ACTUAL_HILOG` 只能引用 inventory 中已分配的 `LOG-n`或写 `NONE/UNKNOWN`。只有该列的日志进入打印链和覆盖计算。
+3. 任一会改变 IPC 覆盖或动作的单元格为 `UNKNOWN` 时，IPC 日志不得提供 `GUARANTEED_COVERAGE`，边界相关结论不高于 `MEDIUM`。
+4. 不为概念完整虚构样例；两个条件经过同一分支且产生相同结果时可合并，但需列出两个条件。
 
-两个样例经过同一通道时合并说明，不为概念完整强行拆分。
+## 4. PATH_REACHABILITY
 
-## 异步与回调
+当任一 wrapper/caller HILOG 被用作删除、降级或合并的覆盖理由时，枚举相关函数的全部非 OK return：
 
-按“谁观察什么”分开事实：
+| PATH_ID | FUNCTION | CONDITION | RETURN_VALUE | REACHED_LOGS | BYPASSES_CANDIDATE | CALLER_OBSERVES | SOURCE_EVIDENCE |
+| --- | --- | --- | --- | --- | --- | --- | --- |
 
-- 入队成功只证明受理，不证明执行；
-- `TF_ASYNC` 不提供远端业务执行结果；
-- 回调注册成功不证明回调交付；
-- 回调到达证明交付，但不证明本地状态更新成功；
-- `void` 不证明无失败，继续检查提前返回、异常、状态、成员变量、任务提交和回调；
-- 只有稳定请求/任务/对象字段存在时，成对阶段日志才能共同证明时序。
+- remote/endpoint 缺失、序列化失败、原始事务失败、reply 解析失败和业务失败只在源码实际存在时列入；不固定预设样例。
+- 任一非 OK return 不经过候选覆盖日志，该候选对整个函数的覆盖就不是 `GUARANTEED_COVERAGE`。
+- 路径上的每个 HILOG 必须分别出现在 inventory；不得用一个位置范围代表多条日志。
 
-父层看不到子层真实结果时，不能用父层 success/finish 替代子层失败。需要新增跨接口结果传播时，标为侵入性方案并要求人工确认。
+## 5. 异步阶段
 
-## 覆盖和置信度
+- 入站 `TF_SYNC` 不等于整个业务操作同步。继续检查 handler 内两条普通调用边内的 Post/Schedule/Queue/callback/`TF_ASYNC`。
+- 入队成功只证明受理；发送成功不证明远端执行；回调注册成功不证明交付；回调到达不证明本地状态更新成功。
+- 出站异步通知之前的日志不得写为业务完成。父层看不到真实结果时，不得用父层 success/finish 替代子层失败。
 
-以下不能提供 `GUARANTEED_COVERAGE`：发送成功被当作远端成功、服务端相似文本覆盖客户端、可能丢失的回调/任务、未闭合的 return/reply 映射、只覆盖某个具体 Proxy、调用方忽略返回值，或边界两侧缺少关联字段。
+## 6. 覆盖与置信度
 
-任何最终动作、事实归属或覆盖依赖该边界时，`HIGH` 必须同时满足：
+以下不提供 `GUARANTEED_COVERAGE`：未闭合的 wire/reply/wrapper 映射、不在 `ACTUAL_HILOG` 的日志、绕过候选日志的 early return、发送当作执行、可能丢失的回调、只覆盖一个可替换实现、跨进程相似文本，以及被调用方忽略的非日志返回值。
 
-- 原始事务返回、中间 wrapper、Stub return、reply 和客户端返回映射闭合；
-- 没有把业务返回码误写为纯传输失败；
-- 最小接口声明和 endpoint/实现绑定已证明静态唯一；
-- 没有依赖仓外或可替换实现；
-- 异步真实结果没有被受理/发送替代。
-
-其中任一未闭合，整个联合方案不高于 `MEDIUM`，即使目标日志的局部动作本身很明确。不要因为找到一个 matching Stub 就声称唯一实现，也不要借边界检查扩成完整服务端调用图。
+返回码从不可见变为调用方可见，只改变非日志可观察性。只有重新证明该事实不再需要生产 HILOG，或找到稳定生产 HILOG 最终生产者，才能降级/删除旧生产者。

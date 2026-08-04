@@ -1,146 +1,95 @@
-# 日志簇与事实归属
+# 日志簇、源码清单与事实义务
 
-## 目录
+## 1. SOURCE_INVENTORY
 
-- [先建立成员账本](#先建立成员账本)
-- [固定初始簇](#固定初始簇)
-- [有限扩展](#有限扩展)
-- [事实卡与事实义务](#事实卡与事实义务)
-- [联合生产者分配](#联合生产者分配)
-- [常见联合模式](#常见联合模式)
-- [修改后覆盖与置信度](#修改后覆盖与置信度)
+动作分析前先建立逐条清单：
 
-## 先建立成员账本
+| INV_ID | SCOPE | LOCATION | HILOG | MEMBERSHIP | LOG_ID | REASON |
+| --- | --- | --- | --- | --- | --- | --- |
 
-将用户入口记为 `LOG-1`。每个检查到的位置必须归入一类，不能只写“看过”：
+约束：
 
-| 分类 | 含义 | 输出要求 |
-| --- | --- | --- |
-| `MUST_INCLUDE` | 可能改变事实义务、字段、最终归属、动作或覆盖的 HILOG 点 | 分配 `LOG-n`，完成事实卡，进入联合方案；INFO/WARN/ERROR/DEBUG 一视同仁 |
-| `EVIDENCE_ONLY` | 只证明控制流、返回映射、实现绑定、可达性或非日志结果通道 | 进入范围账本，不分配 `LOG-n`，不得作为日志覆盖提供者 |
-| `EXCLUDE` | 与目标只有文本、命名或远距离关系，不能改变方案 | 记录最短排除理由后停止 |
+- `SCOPE` 只使用 `TARGET_FUNCTION / DIRECT_RETURN_HELPER / DIRECT_CALLER / IPC_ACTUAL_PATH / OTHER_REQUIRED`。同一日志只指定一个主 scope，避免重复计数。
+- `LOCATION` 必须指向单个 HILOG 宏的当前行号；不得写行号范围或在一行合并多个宏。
+- `MEMBERSHIP` 只使用 `MUST_INCLUDE / EVIDENCE_ONLY / EXCLUDE`。
+- `MUST_INCLUDE` 必须分配唯一且连续的 `LOG-n`；其他分类的 `LOG_ID` 写 `-`。
+- 命中下面的成员规则后，不得再因 DEBUG、互斥或“只证明控制流”降为 `EVIDENCE_ONLY`。
 
-“生产关闭 DEBUG”只表示 DEBUG 不能提供生产覆盖，不表示 DEBUG 可以不审。重复、循环或无事实的 DEBUG 仍可 `DELETE`。
+### 必须纳入
 
-## 固定初始簇
-
-在选择任何动作前，以下 HILOG 点满足条件时必须归为 `MUST_INCLUDE`：
+满足条件时列为 `MUST_INCLUDE`：
 
 1. 用户入口。
-2. 当前函数内同一业务操作的入口、出口、成功、失败、互斥结果、循环前/内/后和状态变化日志。
-3. 目标直接使用 helper 返回值时，该 helper 在相关成功和全部失败返回上的日志，包括 DEBUG。
-4. 直接调用方在同一次调用前后记录的入口、相同返回码、互补业务对象或结果日志。直接调用方只是无语义转发层时，可继续到第 2 条调用边的稳定业务边界。
+2. 当前函数内同一操作的入口、出口、成功、失败、互斥结果、循环前/内/后和状态变化日志。
+3. 目标直接使用 helper 返回值时，helper 在相关成功和全部返回到目标分支的失败路径上的日志，包括 DEBUG。
+4. 直接 caller 在同一次调用前后记录的相同错误/结果、互补业务对象或最终业务结果。无语义转发层可继续到第 2 条普通调用边。
 5. 任何拟用作当前/修改后覆盖、字段来源、合并对象或最终生产者的日志。
-6. `ipc-boundaries.md` 明确要求纳入的边界日志。
+6. `ipc-boundaries.md` 要求纳入的边界实际打印链。
 
-互斥不等于无关：成功日志不能覆盖失败日志，但成功和失败分支可能分别吸收公共入口字段，从而共同替代 facade 入口。文本不同也不等于无关：父层对象与子层错误阶段可能互补。
+互斥不等于无关：分支不互相覆盖，但可能共同决定公共字段归属。“生产关闭 DEBUG”也不等于 DEBUG 可以不审；它只是不能提供生产覆盖。
 
-下列位置通常为 `EVIDENCE_ONLY`：条件判断、返回值、状态字段、错误事件、metric/trace、仅用于 IPC 映射的接口/Stub/handler，以及没有进入最终动作或覆盖的调用点。
+### 证据与排除
 
-下列位置通常为 `EXCLUDE`：仅文本相似的其他功能、互斥且不会到达目标调用的上游前置失败、未参与覆盖或归属的共享 helper sibling，以及测试/fuzz 调用频率。
+- `EVIDENCE_ONLY`：只证明条件、返回映射、实现绑定、可达性或非日志结果通道的非 HILOG 位置；或不提供覆盖、不参与动作的边界 HILOG。边界 HILOG 若出现在实际打印链或被用作覆盖，必须改为 `MUST_INCLUDE`。
+- `EXCLUDE`：仅文本相似的其他功能、目标调用之前已返回的互斥前置失败、不参与归属的 sibling，以及测试/fuzz 频率。
 
-## 有限扩展
+## 2. INVENTORY_RECONCILIATION
 
-先闭合当前完整函数，再按表执行。每次只解决一个会改变事实义务、字段、归属、动作、覆盖或置信度的问题。
+按主 scope 对账：
 
-| 必须检查 | 纳入规则 | 停止条件 |
+| SCOPE | FOUND | CLASSIFIED | GATE |
+| --- | --- | --- | --- |
+
+- `FOUND` 是 inventory 中该 scope 的实际 HILOG 行数；`CLASSIFIED` 是已填有效 `MEMBERSHIP` 的行数。
+- 当前函数始终适用；其他 scope 只在已打开该范围时适用。不适用写 `N/A`，不得写虚构的 `0/0 PASS`。
+- 适用 scope 只有 `FOUND == CLASSIFIED` 时 `GATE=PASS`。任一为 `FAIL` 时继续取证，不建立动作。
+
+## 3. 有限扩展
+
+| 问题 | 下一步 | 停止条件 |
 | --- | --- | --- |
-| 当前函数同一操作的所有日志 | 符合初始簇第 2 项即 `MUST_INCLUDE` | 所有分支和循环出口已分类 |
-| 直接 helper | 相关返回路径的日志为 `MUST_INCLUDE`；控制流为 `EVIDENCE_ONLY` | 所有返回到目标分支的路径已闭合 |
-| 直接调用方/facade | 相同返回码、入口公共字段或最终业务结果日志为 `MUST_INCLUDE` | 找到稳定业务边界或确认调用方无相关日志 |
-| 共享 helper | 仅当拟删除必要 helper 生产者或它实际提供覆盖时检查相关调用方 | 能保留 helper 并局部去重时停止，不枚举 sibling |
-| 父层统一候选 | 父层被选为最终生产者时，检查同一实际路径的相关 sibling | 字段和全部相关结果已闭合；不检查互斥参数分支 |
-| IPC/异步信号 | 先执行 `SKILL.md` 四项最小探针；触发后按 `ipc-boundaries.md` | 映射闭合或确认不影响方案后停止 |
-| 独立弱轨迹 | 当前函数已证明 `NO_LOG_REQUIRED` 且无父层归属问题 | 不枚举调用点强化删除结论 |
+| helper 返回决定目标分支 | 闭合 helper 的全部相关 return 和 HILOG | 到达目标分支的路径均已分类 |
+| caller 重打返回或持有互补字段 | 检查直接 caller；无语义转发时再一边 | 稳定业务归属已闭合 |
+| 共享 helper | 只在拟删除其必要生产者或用它覆盖时查关联 caller | 能保留 helper 并局部去重时停止 |
+| 父层拟成为统一生产者 | 检查同一实际路径的相关 sibling | 字段与结果已闭合 |
+| IPC/异步信号 | 执行顶层四项探针，命中后读 `ipc-boundaries.md` | wire/回调映射闭合或保留 UNKNOWN |
 
-普通弱 `start/end/call/success` 不需要替代覆盖时，不为寻找覆盖扫描调用方；但若直接 helper、直接调用方或同函数分支已显现同源失败、互补字段或合并机会，必须先闭合这些已知关系。
+同一未决问题连续读取两个非日志证据位置仍未闭合或缩小候选时，停止该方向并标记 `ANALYSIS_BOUND_REACHED`。
 
-同一未决问题连续读取两个非日志证据位置仍未闭合映射或缩小候选范围时，停止该方向并标记 `ANALYSIS_BOUND_REACHED`。最多纳入 16 个日志点，最多距目标函数 2 条普通调用边。到界后列出截断关系，未纳入日志不得支持覆盖。
+## 4. FACT_CARDS
 
-范围账本逐项写成：`问题 → 位置 → 分类 → 证据 → 对事实/归属/动作/覆盖的影响`。没有逐项账本时不得声称“全部调用点”或“完整调用链”。
+对每个 `LOG-n` 输出：
 
-## 事实卡与事实义务
+| LOG_ID | EVENT_ROLE | OBSERVED_FACT | OBLIGATION | OBLIGATION_BASIS | BASIS_EVIDENCE | ABSENCE_CONSEQUENCE | DEBUG_VALUE | CURRENT_COVERAGE |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
 
-对每个 `MUST_INCLUDE` 日志记录：
+### OBLIGATION_BASIS 硬门槛
 
-- 精确位置、函数、当前等级、静态正文和动态字段；
-- `EXPECTED_NEGATIVE`、`OPERATIONAL_FAILURE`、`SECURITY_OR_AUDIT`、`TRACE_OR_SUCCESS` 或 `UNKNOWN`；
-- 入口、出口、成功、失败、首次失败、状态变化、边界或普通轨迹角色；
-- 操作、对象、原始错误、阶段、状态变化、重试/恢复和故障域；
-- `STATIC_CONFIRMED`、`STATIC_INFERENCE` 或 `RUNTIME_DEPENDENT` 放大机制；
-- 实际观察什么、没有观察什么；
-- 当前其他日志覆盖及强度。
+`PRODUCTION_REQUIRED` 的 `OBLIGATION_BASIS` 只允许：
 
-此阶段禁止给局部动作。对每项事实标记义务：
+- `FIRST_FAILURE_STAGE`
+- `RAW_ERROR`
+- `FAILURE_KEY_OBJECT`
+- `IMPORTANT_STATE_CHANGE`
+- `SECURITY_AUDIT`
+- `IRREVERSIBLE_ACTION`
+- `USER_VISIBLE_FAILURE`
+- `DATA_INTEGRITY`
+- `RECOVERY_OR_RETRY_OUTCOME`
+- `BOUNDARY_RESULT`
 
-| 义务 | 判定 |
-| --- | --- |
-| `PRODUCTION_REQUIRED` | 失败阶段/位置、原始错误、关键对象、重要状态/边界、安全审计、不可逆动作或用户可感知失败需要生产可见 |
-| `DEBUG_ONLY` | 仅用于内部策略、关联阶段或开发排查，生产无需保留 |
-| `NO_LOG_REQUIRED` | 普通入口/出口/成功、无结果内部步骤或不需要重建的低风险轨迹 |
-| `UNKNOWN` | 静态证据不足；继续取证或让首选方案保守保留事实 |
+并且 `BASIS_EVIDENCE` 必须指向支持该义务的源码，`ABSENCE_CONSEQUENCE` 必须说明移除生产 HILOG 后具体丢失什么诊断能力。任一项缺失时不得判为 `PRODUCTION_REQUIRED`。
 
-日志正文无字段时仍可能生产“首次失败发生在此阶段”。只有明确判为 `NO_LOG_REQUIRED` 的事实，才可无替代生产者删除。
+下列只是字段或位置属性，不是独立 basis：字段唯一、INFO/WARN/ERROR 等级、成功分支、请求输入、容器数量、函数最终返回成功。请求对象只有关联到已成立的失败、状态迁移、边界结果或审计事实时，才继承生产义务。
 
-## 联合生产者分配
+### DEBUG_VALUE 与其他义务
 
-簇固定后建立唯一的动作来源：
+- `DEBUG_ONLY`：`OBLIGATION_BASIS=NONE`，`DEBUG_VALUE` 只允许 `CONTROL_INPUT / INTERNAL_STAGE / STATE_MACHINE_CONTEXT / CORRELATION_CONTEXT`。还需说明与已有 DEBUG/生产日志不重复。
+- `NO_LOG_REQUIRED`：`OBLIGATION_BASIS=NONE`且 `DEBUG_VALUE=NONE`。
+- `UNKNOWN`：`OBLIGATION_BASIS=UNKNOWN`；继续取证或让首选保守保留，不得用 `KEEP` 隐藏未知。
 
-| 必要事实 | 义务 | 当前生产者 | 可用字段位置 | 最终生产者 | 联合动作 |
-| --- | --- | --- | --- | --- | --- |
+日志无动态字段时仍可能生产“首次失败发生在此阶段”。反之，字段多也不自动提升义务。
 
-按以下顺序填写：
+## 5. 动作前交接
 
-1. 先列操作、对象、错误/结果、首次失败阶段、状态变化和必要边界。
-2. 再列全部当前生产者，明确生产或 DEBUG 可见性。
-3. 查明目标函数参数、局部变量、直接 caller/facade 和 helper 中可安全取得的字段。
-4. 为每项 `PRODUCTION_REQUIRED` 指定至少一个修改后生产日志；`DEBUG_ONLY` 可有一个调试锚点；`NO_LOG_REQUIRED` 可以没有生产者。
-5. 最后才为 `LOG-n` 选择 `DELETE`、`SHORTEN`、`DEMOTE_TO_DEBUG`、`RATE_LIMIT_OR_AGGREGATE`、`KEEP`，或联合 `MERGE`、`MOVE_OR_ADD`。
-
-强制反向检查：
-
-- 对每个拟 `DELETE`：若它仍是某项 `PRODUCTION_REQUIRED` 的唯一生产者，且现有参数/局部变量可补关键字段，必须比较 `MOVE_OR_ADD` 或改写保留，不能因正文无字段直接删除。
-- 对每个拟 `KEEP`：若另一日志能在更合适层级吸收其字段和事实，必须比较 `MERGE`，不能因“有对象字段”直接保留。
-- 对每个 DEBUG：检查它是否重复生产日志、处于循环或只记录通用 call/success；DEBUG 也必须获得明确动作。
-- 对每对互斥结果：成功不能覆盖失败，但两侧必须共同检查是否能吸收入口公共字段并删除 facade 入口。
-
-## 常见联合模式
-
-### 入口、出口与生命周期动作
-
-- 二者都是无对象、结果、错误、耗时或状态的弱轨迹：都删。
-- 同步出口持有最终结果而入口无独立事实：保留/缩短出口，删除入口。
-- 入口提供公共对象，成功和失败结果日志都可取得该对象：把对象合入结果日志，删除入口。
-- `start/end` 直接包围 stop/cancel/destroy/connect/disconnect 等资源动作：保留一条带对象的 requested/dispatched 动作锚点，删除另一条；不写 success/done，真实失败独立保留。
-
-### 循环日志
-
-逐项日志只在不同对象/错误确实独立且需要样本时保留。聚合须说明可用分组、计数更新位置、首个错误/有限样本，并检查 `break`、`continue` 和提前 `return`；不得替换为无字段 `finished`，不得编造时间窗口。
-
-### 父子层级
-
-优先选择同时拥有业务操作、关键对象、准确阶段/结果、较低扇出且不跨不可观察边界的层级。低层共享原语字段多不自动优先；字段可由父层参数取得时，可 `MOVE_OR_ADD` 到业务锚点。父层看不到真实结果、子层有独有失败或跨异步/IPC 时，谨慎上移。
-
-### 同步错误传播
-
-同一原始错误沿单个客户端同步链原样传播时，修改后最多保留一个最精确技术/IPC 生产者和一个覆盖已知实现的稳定业务生产者。helper、wrapper、API 已连续打印时全部分配 `LOG-n` 并模拟每种失败；不同序列化、事务、reply 或故障域阶段不能机械合并。
-
-### `void`、异步与非日志结果
-
-`void` 只提示父层可能看不到结果。继续检查提前返回、任务提交、回调、状态和内部独有失败。返回值、事件、状态、metric 和 trace 可证明可观察性或事件性质，但不是 HILOG 覆盖提供者。
-
-## 修改后覆盖与置信度
-
-`CURRENT_COVERAGE` 只回答“移除当前 `LOG-n` 后，其他现有 HILOG 是否保留必要事实”；目标不能自覆盖。`POST_CHANGE_COVERAGE` 假设全部联合动作同时实施。只使用：`GUARANTEED_COVERAGE`、`CONDITIONAL_COVERAGE`、`NO_COVERAGE`、`UNKNOWN_COVERAGE`。
-
-强制模拟：
-
-1. 删除 `DELETE` 生产者，令 DEBUG 在生产不可见。
-2. 以合并/新增日志的新字段和真实触发分支替换旧生产者。
-3. 验证每项 `PRODUCTION_REQUIRED` 在所有已知路径仍有必经生产者。
-4. 检查替代日志也被删除/降级、非必经分支、异步/IPC 未知、部分调用路径、删除循环和最后生产者消失。
-5. 对同步错误样例列出修改后实际打印链。
-
-联合方案只有同时满足以下条件才可 `HIGH`：初始簇完整、所有最终/覆盖生产者已纳入、相关直接链路已闭合、`POST_CHANGE_COVERAGE` 已模拟、没有影响动作或归属的未知实现/边界、未达到分析上限。任何最终动作依赖虚接口、可替换实现、未闭合 IPC/异步结果或仓外实现时，整体不高于 `MEDIUM`。
-
-人工确认不能为不安全首选兜底。未确认前提为假会丢失 `PRODUCTION_REQUIRED` 时，首选必须保守保留；激进方案只放入带条件的 `acceptable_alternatives`。
+Gate 1 和 Gate 2 通过前禁止填写 `DELETE/KEEP/MERGE/MOVE_OR_ADD`。完成后转入顶层 `FAST_PATH_CHECK` 或 Gate 3；最终动作只能由 `FACT_OWNERSHIP` 和 `ACTION_TABLE` 生成。

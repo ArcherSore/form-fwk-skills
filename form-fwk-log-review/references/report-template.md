@@ -1,89 +1,138 @@
-# 审查报告模板
+# 审查报告固定格式
 
-默认使用 compact。结论竞争、`MEDIUM/LOW`、安全/审计/IPC/不可逆清理、分析边界或用户要求详细时使用 verbose。
+使用下列固定标题和列名。可在表后增加简短说明，但不得用散文替代强制表格。
 
-## 输出前硬检查
+报告开头必须包含：
 
-- 所有符合初始簇条件的日志都已归入 `MUST_INCLUDE` 并获得 `LOG-n`，包括相关 DEBUG 和互斥结果。
-- 报告没有“局部候选动作”；动作只来自事实归属表。
-- 每项 `PRODUCTION_REQUIRED` 都有修改后稳定生产者；`UNKNOWN` 采用保守首选或明确证据不足。
-- 每个 `DELETE` 都通过事实、义务、字段、覆盖和联合五项闸门。
-- 每个最终动作指向 `LOG-n` 和源码位置；`MERGE/MOVE_OR_ADD` 写明位置、等级、触发条件、字段和被替代日志。
-- `CURRENT_COVERAGE` 与 `POST_CHANGE_COVERAGE` 分开；覆盖提供者是已纳入的实际 HILOG 点，不是返回值、事件、状态、metric 或 trace。
-- IPC/异步信号已有四项最小探针结果；触发时已读取 `ipc-boundaries.md`，并用源码闭合了原始事务返回、中间 wrapper、Stub return、reply 和客户端返回；未闭合边界没有 `HIGH`。
-- 范围账本列出 `MUST_INCLUDE/EVIDENCE_ONLY/EXCLUDE` 和排除理由；无账本支持时不写“全部”或“完整”。
-- 首选在未知前提取保守值时仍安全；激进动作只作为带条件替代方案。
-
-任一不满足时回到对应规则源修订，不用 `KEEP` 掩盖证据不足。
-
-## 源码链接
-
-```markdown
-[<文件名> (line <当前行号>)](<仓库内绝对路径>:<当前行号>)
+```text
+EXECUTION_MODE: FAST_PATH | FULL
+IPC_TRIGGERED: YES | NO
 ```
 
-每个重要事实至少有一个当前行号链接。
+## FAST_PATH_CHECK
 
-## Compact
+| GATE | RESULT | EVIDENCE |
+| --- | --- | --- |
+| TARGET_FUNCTION_RECONCILED | PASS/FAIL | <evidence> |
+| NO_HIGH_RISK_FACT_OR_UNKNOWN | PASS/FAIL | <evidence> |
+| NO_CROSS_FUNCTION_OR_BOUNDARY_DEPENDENCY | PASS/FAIL | <evidence> |
+| ONLY_NO_LOG_OR_DEBUG_FACTS | PASS/FAIL | <evidence> |
 
-```markdown
-## 日志簇事实卡
+`FAST_PATH` 要求四项全部 `PASS`。`FULL` 仍填该表，用失败项说明为什么进入完整流程。
 
-| LOG | 位置 | 等级 | 事件/角色 | 当前事实 | 事实义务 | CURRENT_COVERAGE |
+## SOURCE_INVENTORY
+
+| INV_ID | SCOPE | LOCATION | HILOG | MEMBERSHIP | LOG_ID | REASON |
 | --- | --- | --- | --- | --- | --- | --- |
-| <LOG-n> | <源码位置> | <当前等级> | <事件类型/角色> | <该点实际观察的事实> | <按规则判定> | <按现有源码判定> |
+| <INV-n> | <allowed scope> | [<file>:<line>](<absolute-path>:<line>) | <one HILOG macro/text> | <allowed membership> | <LOG-n or -> | <source-based reason> |
 
-## 范围与边界账本
+## INVENTORY_RECONCILIATION
 
-| 问题/位置 | 分类 | 证据 | 对事实、归属、动作、覆盖或置信度的影响 |
+| SCOPE | FOUND | CLASSIFIED | GATE |
 | --- | --- | --- | --- |
-| ... | MUST_INCLUDE / EVIDENCE_ONLY / EXCLUDE | ... | ... |
+| TARGET_FUNCTION | <n> | <n> | PASS/FAIL |
+| DIRECT_RETURN_HELPER | <n or N/A> | <n or N/A> | PASS/FAIL/N/A |
+| DIRECT_CALLER | <n or N/A> | <n or N/A> | PASS/FAIL/N/A |
+| IPC_ACTUAL_PATH | <n or N/A> | <n or N/A> | PASS/FAIL/N/A |
+| OTHER_REQUIRED | <n or N/A> | <n or N/A> | PASS/FAIL/N/A |
 
-- IPC/异步最小探针：<四项答案及是否加载 ipc-boundaries.md>
-- 分析边界：<未到界，或 ANALYSIS_BOUND_REACHED + 截断关系>
+## FACT_CARDS
 
-## 事实归属与联合动作
+| LOG_ID | EVENT_ROLE | OBSERVED_FACT | OBLIGATION | OBLIGATION_BASIS | BASIS_EVIDENCE | ABSENCE_CONSEQUENCE | DEBUG_VALUE | CURRENT_COVERAGE |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| <LOG-n> | <role> | <what this point actually observes> | <allowed obligation> | <allowed basis> | <source link or -> | <specific loss or -> | <allowed debug value> | <allowed coverage> |
 
-| 必要事实 | 义务 | 当前生产者 | 可用字段位置 | 最终生产者 | 联合动作 |
-| --- | --- | --- | --- | --- | --- |
-| <从事实卡提取> | <按规则判定> | <LOG-n 或无> | <已证明可安全取得的位置> | <LOG-n/新位置/无> | <由生产者分配推导> |
+## SCOPE_LEDGER
 
-## 联合优化方案
+| QUESTION | LOCATION | CLASSIFICATION | EVIDENCE | EFFECT |
+| --- | --- | --- | --- | --- |
+| <why scope was opened> | <source location> | MUST_INCLUDE/EVIDENCE_ONLY/EXCLUDE | <fact> | <effect on fact/ownership/action/coverage/confidence> |
 
-1. `<动作>`：`LOG-n` `<位置>` → `<位置/等级/触发条件/字段>` — <为什么该位置是更好的事实生产者>
-2. ...
+- `ANALYSIS_BOUND`: `NOT_REACHED` 或 `ANALYSIS_BOUND_REACHED: <截断关系>`
 
-## 修改后覆盖检查
+`FAST_PATH` 在 inventory 已包含所有检查位置时可省略 `SCOPE_LEDGER`。
 
-- 保留的生产事实：<事实 → 最终 HILOG → POST_CHANGE_COVERAGE>
-- DEBUG_ONLY 事实：<事实 → 调试锚点或有意删除>
-- NO_LOG_REQUIRED：<有意无日志保留的普通轨迹>
-- 非日志结果通道：<返回值/事件/状态/metric/trace，只说明可观察性或分类>
-- IPC 返回映射：<原始事务/wrapper/Stub/reply/客户端结果，仅触发时；每段引用源码>
-- 同步失败打印链：<代表性失败 → 修改后客户端生产日志；同源错误不超过 2>
-- 已失效覆盖与删除循环：<无，或具体风险及修订>
-- 运行时依赖：<频率、扇出、故障次数；不列 DEBUG 配置>
+## IPC_MATRIX
 
-## 最终结论
+`IPC_TRIGGERED: YES` 时必须输出；否则省略整节。
 
-- preferred_plan: `<一句话联合方案>`
-- acceptable_alternatives:
-  - `<条件 → 替代方案>`  <!-- 没有则省略 -->
-- confidence: `<HIGH|MEDIUM|LOW>`
-- requires_human_confirmation: `<事项或 false>`
+| SAMPLE_ID | CONDITION | REPLY_DATA | WIRE_BRANCH | HANDLER_RETURN | RAW_TRANSACTION_RETURN | WRAPPER_RETURN | PROXY_READS_REPLY | PROXY_FINAL_RESULT | ACTUAL_HILOG | SOURCE_EVIDENCE |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| <sample> | <actual condition> | <value/EMPTY/UNKNOWN> | <DATA/STATUS/OTHER/UNKNOWN> | <value/UNKNOWN> | <value/UNKNOWN> | <value/N/A/UNKNOWN> | <YES/NO/N/A/UNKNOWN> | <value/UNKNOWN> | <LOG-n list/NONE/UNKNOWN> | <source links> |
+
+## PATH_REACHABILITY
+
+覆盖依赖 wrapper/caller，或 IPC 路径存在多个非 OK return 时必须输出；否则省略整节。
+
+| PATH_ID | FUNCTION | CONDITION | RETURN_VALUE | REACHED_LOGS | BYPASSES_CANDIDATE | CALLER_OBSERVES | SOURCE_EVIDENCE |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| <path> | <function> | <branch condition> | <value> | <LOG-n list/NONE> | <YES/NO + candidate> | <value/UNKNOWN> | <source links> |
+
+## FACT_OWNERSHIP
+
+`FULL` 必须输出；`FAST_PATH` 在不依赖函数外生产者时可省略。
+
+| FACT_ID | FACT | OBLIGATION | CURRENT_PRODUCERS | FIELD_SOURCE | FINAL_PRODUCERS | POST_CHANGE_COVERAGE | ACTION |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| <FACT-n> | <fact> | <obligation> | <LOG-n list/NONE> | <source location/NONE> | <LOG-n/new location/NONE> | <allowed coverage> | <joint producer assignment> |
+
+## ACTION_TABLE
+
+| LOG_ID | ACTION | FINAL_LEVEL | FACT_IDS | DEPENDS_ON | DELETE_GATES | RATIONALE |
+| --- | --- | --- | --- | --- | --- | --- |
+| <LOG-n> | <allowed action> | <level/NONE> | <FACT-n list/NONE> | <LOG-n/location/NONE> | <five PASS values or N/A> | <source-based reason> |
+
+`DELETE_GATES` 的固定写法：
+
+```text
+FACT=PASS;OBLIGATION=PASS;FIELD=PASS;COVERAGE=PASS;JOINT=PASS
 ```
 
-只输出实际存在的动作和风险，不输出空类别。普通 `NO_COVERAGE` 不要求逐条展开，但必须在事实归属表中说明为何 `NO_LOG_REQUIRED`。
+## POST_CHANGE_CHECK
 
-## Verbose
+- `PRODUCTION_FACTS`: <fact → final HILOG → coverage>
+- `DEBUG_FACTS`: <fact → debug anchor or intentionally none>
+- `NO_LOG_FACTS`: <facts intentionally without logs>
+- `NON_LOG_CHANNELS`: <return/event/state/metric/trace; never a HILOG producer>
+- `ACTUAL_PRINT_CHAINS`: <representative path → surviving LOG-n sequence>
+- `INVALIDATED_COVERAGE_OR_DELETE_CYCLE`: `NONE` 或 <specific issue and revision>
+- `RUNTIME_DEPENDENCIES`: <frequency/fan-out/failure count>
 
-沿用相同结构，按需增加：
+## CONFIDENCE_GATES
 
-- 每条日志的动态字段、放大标签、结果可观察性和分支路径；
-- 竞争最终生产者及取舍；
-- IPC/异步事实通道和代表性失败模拟；
-- 循环聚合的计数、样本和提前返回；
-- `NO_DECISION_INSUFFICIENT_EVIDENCE` 的未决问题；
-- `ANALYSIS_BOUND_REACHED` 的点数、深度和截断关系。
+| GATE | RESULT | EVIDENCE | FAILURE_EFFECT |
+| --- | --- | --- | --- |
+| INVENTORY_RECONCILED | PASS/FAIL | <evidence> | INVALID_REPORT |
+| FACT_BASIS_VALID | PASS/FAIL | <evidence> | INVALID_REPORT |
+| ACTION_TABLE_COMPLETE | PASS/FAIL | <evidence> | INVALID_REPORT |
+| DELETE_GATES_PASS | PASS/FAIL/N/A | <evidence> | INVALID_REPORT |
+| POST_CHANGE_PATHS_CLOSED | PASS/FAIL | <evidence> | INVALID_REPORT |
+| IPC_MATRIX_COMPLETE | PASS/FAIL/N/A | <evidence> | MEDIUM cap or NO_DECISION |
+| WIRE_BRANCH_PROVEN | PASS/FAIL/N/A | <evidence> | MEDIUM cap or NO_DECISION |
+| ENDPOINT_BINDING_CLOSED | PASS/FAIL/N/A | <evidence> | MEDIUM cap or NO_DECISION |
+| ASYNC_RESULT_CLOSED | PASS/FAIL/N/A | <evidence> | MEDIUM cap or NO_DECISION |
+| ANALYSIS_BOUND_NOT_REACHED | PASS/FAIL | <evidence> | MEDIUM cap or NO_DECISION |
 
-Verbose 也不得逐行复述函数、罗列无关调用图或把未知项写成事实。
+规则：
+
+- `INVALID_REPORT` 项为 `FAIL` 时不得交付动作结论；先修订，无法修订时输出 `NO_DECISION_INSUFFICIENT_EVIDENCE`。
+- `IPC_TRIGGERED: YES` 时，`IPC_MATRIX_COMPLETE/WIRE_BRANCH_PROVEN` 不得为 `N/A`。
+- `HIGH` 要求所有适用项为 `PASS`；任一适用项 `FAIL` 时不得用散文解释恢复 `HIGH`。
+
+## FINAL
+
+- `preferred_plan`: <无条件联合方案>
+- `acceptable_alternatives`: <条件 → 替代方案；没有则 NONE>
+- `confidence`: `HIGH / MEDIUM / LOW`
+- `requires_human_confirmation`: <items or false>
+- `report_lint`: `PASS` 或 `NOT_RUN: <reason>`
+
+## 输出前校验
+
+如果环境允许创建临时草稿，运行：
+
+```bash
+python3 <skill-dir>/scripts/lint-audit-report.py <draft-report.md> --repo-root <repo-root>
+```
+
+修复所有 `ERROR` 后将 `report_lint` 写为 `PASS`。无法运行脚本时手工执行同样的结构门槛，并如实写 `NOT_RUN`；不得伪造 PASS。

@@ -1,124 +1,97 @@
-# 最终动作判定
+# 最终生产者与动作判定
 
-## 目录
+只在 `SOURCE_INVENTORY`、`INVENTORY_RECONCILIATION` 和 `FACT_CARDS` 通过后读取。不存在“单点局部动作”；动作只能来自本文件的生产者分配。
 
-- [使用前提](#使用前提)
-- [动作选择顺序](#动作选择顺序)
-- [MOVE_OR_ADD 与 MERGE](#move_or_add-与-merge)
-- [DELETE](#delete)
-- [SHORTEN](#shorten)
-- [DEMOTE_TO_DEBUG](#demote_to_debug)
-- [RATE_LIMIT_OR_AGGREGATE](#rate_limit_or_aggregate)
-- [KEEP](#keep)
-- [NO_DECISION_INSUFFICIENT_EVIDENCE](#no_decision_insufficient_evidence)
+## 1. FACT_OWNERSHIP
 
-## 使用前提
+`EXECUTION_MODE: FULL` 时必须填写；`FAST_PATH` 在不依赖函数外生产者时可省略。
 
-只在 `cluster-audit.md` 已完成成员账本、全部 `MUST_INCLUDE` 事实卡和事实义务后读取本文件。不存在“单点局部动作”；动作只能来自联合生产者表。
+| FACT_ID | FACT | OBLIGATION | CURRENT_PRODUCERS | FIELD_SOURCE | FINAL_PRODUCERS | POST_CHANGE_COVERAGE | ACTION |
+| --- | --- | --- | --- | --- | --- | --- | --- |
 
-允许的最终动作包括：
+按以下顺序填：
 
-- 单日志：`DELETE`、`SHORTEN`、`DEMOTE_TO_DEBUG`、`RATE_LIMIT_OR_AGGREGATE`、`KEEP`、`NO_DECISION_INSUFFICIENT_EVIDENCE`；
-- 联合：`MERGE`、`MOVE_OR_ADD`，并明确被替代的 `LOG-n`。
+1. 先列操作、对象、错误/结果、首次失败阶段、状态变化、恢复/重试结果和必要边界。
+2. 再列全部当前生产者，明确生产或 DEBUG 可见性。
+3. 只使用已证明安全可得的函数参数、局部变量或已纳入直接链路作为 `FIELD_SOURCE`。
+4. 每项 `PRODUCTION_REQUIRED` 必须至少有一个生产可见的 `FINAL_PRODUCERS`；`DEBUG_ONLY` 最多保留一个主导调试锚点，多个时逐个证明独立价值；`NO_LOG_REQUIRED` 可以没有生产者。
+5. 返回值、事件、状态、metric 和 trace 只记在非日志通道中，不得写入 `CURRENT_PRODUCERS/FINAL_PRODUCERS`。
 
-当前等级、正文是否有字段、用户称高频或某日志“看起来更完整”都不能单独决定动作。
+## 2. ACTION_TABLE
 
-## 动作选择顺序
+每个 `LOG-n` 恰好一行：
 
-对每项事实而不是每条日志依次判断：
+| LOG_ID | ACTION | FINAL_LEVEL | FACT_IDS | DEPENDS_ON | DELETE_GATES | RATIONALE |
+| --- | --- | --- | --- | --- | --- | --- |
 
-1. 它是 `PRODUCTION_REQUIRED`、`DEBUG_ONLY`、`NO_LOG_REQUIRED` 还是 `UNKNOWN`？
-2. 哪个位置最准确地观察该事实，并持有或可取得操作、对象、错误/结果和阶段？
-3. 当前是否已有多个生产者或分散字段？若是，先比较 `MERGE`/`MOVE_OR_ADD`。
-4. 指定最终生产者后，再处理剩余日志的删除、降级、缩短、限频或保留。
-5. 同时实施全部动作并重算覆盖；失败则回到第 2 步重新分配。
+`ACTION` 只允许：
 
-以下事实通常需要生产保留：首次操作失败位置、原始错误码、关键对象、具体失败阶段、重要状态迁移及原因、安全/审计事件、数据损坏或不变量异常、用户可感知失败、不可逆清理及故障域边界。正文唯一或函数内唯一 ERROR/WARN 不自动证明必要；但正文无字段也不能抹掉首次失败阶段。
+- 单日志：`DELETE / SHORTEN / DEMOTE_TO_DEBUG / RATE_LIMIT_OR_AGGREGATE / KEEP / NO_DECISION_INSUFFICIENT_EVIDENCE`
+- 联合：`MERGE / MOVE_OR_ADD`
 
-## MOVE_OR_ADD 与 MERGE
+任何修改正文、字段、等级、频率或归属的方案都不是 `KEEP`。合并/移动必须在 `DEPENDS_ON` 列出被替代的 `LOG-n` 或新位置，在 `RATIONALE` 写明触发条件和保留字段。
 
-在考虑删除或原样保留前，先处理事实分散：
+## 3. 动作选择顺序
 
-### `MOVE_OR_ADD`
+对事实而不是对日志按顺序判断：
 
-满足以下条件时优先考虑：
+1. 义务和 basis 是什么？
+2. 哪个已纳入位置最准确地观察该事实，且持有或可安全取得对象、错误/结果和阶段？
+3. 存在多个生产者或字段分散时，先比较 `MERGE/MOVE_OR_ADD`。
+4. 指定最终生产者后，再处理其余日志。
+5. 同时实施全部动作并重算覆盖；覆盖失败时回到第 2 步重新分配。
 
-- 当前日志承担 `PRODUCTION_REQUIRED` 或 `DEBUG_ONLY`，但缺少对象、错误、模式或状态；
-- 同一函数参数、局部变量、直接 caller/facade 或 helper 已持有这些字段；
-- 建议位置真实观察该事实，不跨不可观察的异步/IPC 边界；
-- 补字段后可替代碎片化入口、helper 或 wrapper 日志。
+## 4. MERGE 与 MOVE_OR_ADD
 
-必须给出位置、等级、触发条件、字段和被替代 `LOG-n`。同步 helper 返回只能写已观察到的失败/请求结果；入队、发送或 `void` 返回不能改写为业务完成。
+### MOVE_OR_ADD
 
-### `MERGE`
+优先比较，当：
 
-满足以下条件时优先考虑：
+- 当前位置真实观察 `PRODUCTION_REQUIRED` 或有独立价值的 `DEBUG_ONLY`，但缺对象、错误、模式或状态；
+- 已证明的字段来源可在该位置安全取得；
+- 不把受理/发送/入队/未观察的 `void` 调用改写成业务完成；
+- 补全后可替代更弱的入口、helper 或 wrapper 日志。
 
-- 两条或多条日志描述同一操作的公共输入与不同结果，或重复同一错误/对象；
-- 一个结果日志可以安全吸收入口/facade 的公共字段；
-- 合并后仍按真实成功/失败分支触发，不把互斥结果伪装成同一事件；
-- 所有必要字段和生产可见性仍保留。
+### MERGE
 
-互斥成功/失败日志不能互相覆盖，但可以分别吸收公共入口字段后删除入口。合并不是简单拼接文本，而是重新选择事实生产者。
+优先比较，当：
 
-## DELETE
+- 多条日志描述同一操作的公共输入与不同结果，或重复同一对象/错误；
+- 结果日志能在真实分支上吸收公共字段；
+- 合并不会让成功覆盖失败，也不会跨越不可观察边界。
 
-任何 `DELETE` 前必须通过五项闸门：
+互斥结果不互相覆盖；它们只能分别吸收公共输入后一起替代弱入口。
 
-1. **事实闸门**：列出该日志当前生产的全部事实，包括无字段的首次失败位置或阶段。
-2. **义务闸门**：这些事实全部是 `NO_LOG_REQUIRED`，或者每项必要事实已有最终生产者。
-3. **字段闸门**：若它是唯一生产失败位置，检查函数现有参数/局部变量能否补入关键对象和错误；可以时必须先比较 `MOVE_OR_ADD`，不得直接删除。
-4. **覆盖闸门**：删除依赖替代日志时，替代者必须获得 `LOG-n`，当前路径达到 `GUARANTEED_COVERAGE`，且联合方案中仍生产可见。
-5. **联合闸门**：没有删除循环、最后生产者消失、异步/IPC 伪覆盖或字段丢失。
+## 5. DELETE 五项闸门
 
-只有普通入口/出口/成功、无结果内部步骤或不需状态重建的低风险轨迹可以在 `NO_COVERAGE` 下删除。此例外不得用于操作失败、安全/审计、状态变化或 `UNKNOWN`。
+`DELETE_GATES` 必须按固定顺序写为 `FACT/OBLIGATION/FIELD/COVERAGE/JOINT`，每项只允许 `PASS/FAIL`：
 
-完全重复的失败可删除，但最终生产者必须保留相同对象、原始错误、准确阶段和故障域，诊断价值不低于目标。
+1. `FACT`：已列出该日志的全部事实，包括无字段的首次失败位置。
+2. `OBLIGATION`：这些事实全部为 `NO_LOG_REQUIRED`，或每项必要事实已有稳定最终生产者。
+3. `FIELD`：若它是唯一生产失败位置，已检查现有字段并比较 `MOVE_OR_ADD`；不得因正文无字段直接删除。
+4. `COVERAGE`：若依赖替代者，替代日志已获得 `LOG-n`，在所有适用路径必经，且联合方案中仍生产可见。
+5. `JOINT`：没有删除循环、最后生产者消失、字段丢失、异步/IPC 伪覆盖或候选日志的 early-return 漏口。
 
-## SHORTEN
+五项任一 `FAIL` 时 `ACTION` 不得为 `DELETE`。只有已证明 `NO_LOG_REQUIRED` 的普通入口/出口/成功/无结果内部步骤，才可在 `NO_COVERAGE` 下删除。
 
-事件和归属正确、只需修改正文时使用：
+## 6. 其他动作门槛
 
-- 删除宏前缀已提供的当前函数名、类名、模块名、普通 begin/end/successfully 和冗长自然语言；
-- 使用“结果 + 关键对象 + 原因/错误码”，保留语义明确的 `formId`、`connectId` 等字段名；
-- 不转储不必要的完整 JSON、Want、容器、对象或路径；
-- 长字段若能唯一区分对象、阶段或根因，保留最小必要片段。
+- `SHORTEN`：事件、等级、字段和归属均正确，只删除宏已提供的函数/类/模块前缀、冗余 begin/end/successfully 或自然语言。改字段/归属时改用 `MERGE/MOVE_OR_ADD`。
+- `DEMOTE_TO_DEBUG`：只适用于 `DEBUG_ONLY` 且 `DEBUG_VALUE` 有效。“可能有用”、带参数、成对入口出口或“比删除安全”均不够；重复 DEBUG 或通用 call/success 应删除。
+- `RATE_LIMIT_OR_AGGREGATE`：必须同时证明循环/重试/回调重入/定时/重复投递会放大同一根因，且存在可区分独立故障的安全分组维度。不得编造时间窗。
+- `KEEP`：只当事实确需当前等级/频率生产，正文已紧凑，且合并、补字段、缩短、降级和限频均不更好。
+- `NO_DECISION_INSUFFICIENT_EVIDENCE`：明确会改变动作/生产者的未决问题，并证明已在范围内取证仍无法回答。`ANALYSIS_BOUND_REACHED` 不自动等于无结论；可给边界内保守方案，但不高于 `MEDIUM`。
 
-若同时改变归属或吸收其他日志字段，使用 `MERGE`/`MOVE_OR_ADD`，不要伪装成单纯 `SHORTEN`。
+## 7. 修改后覆盖
 
-## DEMOTE_TO_DEBUG
+`CURRENT_COVERAGE` 只回答“移除当前日志后，其他现有 HILOG 是否保留必要事实”；目标不能自覆盖。`POST_CHANGE_COVERAGE` 同时实施全部动作，只使用 `GUARANTEED_COVERAGE / CONDITIONAL_COVERAGE / NO_COVERAGE / UNKNOWN_COVERAGE`。
 
-仅当事实为 `DEBUG_ONLY` 且至少具有一种独立价值时使用：关键控制输入、可关联的重要阶段、状态机边界、后续失败缺失的对象上下文、不同内部状态、或删除底层噪声后的高层调试锚点。
+强制模拟：
 
-“可能有用”、函数被调用、带一个参数、入口出口成对、IPC/异步函数或“降级比删除安全”都不足以支持 DEBUG。若事实为 `PRODUCTION_REQUIRED`，不得降级；若 DEBUG 与其他生产/DEBUG 日志重复或只记录 call/success，也应 `DELETE`。
+1. 删除 `DELETE` 生产者，将 DEBUG 标为生产不可见。
+2. 用合并/新增日志的真实触发分支和字段替换旧生产者。
+3. 验证每项 `PRODUCTION_REQUIRED` 在所有已知路径仍有必经生产者。
+4. 核对 `PATH_REACHABILITY`、替代日志也被删除/降级、部分调用路径、删除循环和最后生产者消失。
+5. 对同步错误列出修改后实际 HILOG 打印链；只使用 inventory 中的 `LOG-n`。
 
-互斥普通结果不为“分支完整”各留一条 DEBUG。选择一个更接近异常、状态变化且字段完整的主导锚点；保留多个必须证明是可关联的独立阶段或各有不可替代事实。
-
-## RATE_LIMIT_OR_AGGREGATE
-
-只有同时证明以下两项才使用：
-
-1. 源码存在循环、重试、回调重入、定时或重复投递，使同一根因、对象、错误和阶段重复；
-2. 当前状态中存在能区分独立故障的安全分组维度。
-
-用户称高频、每次调用都打印或 `RUNTIME_DEPENDENT` 调用量不能单独支持限频。选择一个子类型并说明分组与保留策略：`RATE_LIMIT`、`AGGREGATE`、`LOG_ONCE`、`FINAL_FAILURE_ONLY`、`PERIODIC_SUMMARY`。不得编造时间窗口；不同对象、用户、错误、阶段或审计记录不能粗暴合并。
-
-循环聚合须说明计数、首个错误/有限样本、更新位置，以及 `break`、`continue`、异常和提前返回。真实故障风暴适用时写明：日志限频只能降低日志放大，不能代替修复业务根因。
-
-## KEEP
-
-只有当前生产路径可达，事实确需当前等级/频率生产，正文已紧凑，且 `MERGE`、`MOVE_OR_ADD`、`SHORTEN`、降级和限频均不会更好时使用。只要建议修改正文、字段、等级、频率或归属，就不能 `KEEP`。
-
-典型 `KEEP`：已完整记录唯一首次失败、原始错误和对象；关键状态迁移及原因；准确故障域；安全/审计；数据损坏；用户可感知失败；不可逆清理结果。
-
-## NO_DECISION_INSUFFICIENT_EVIDENCE
-
-入口无效时直接使用。其他情况只有同时满足以下条件才使用：
-
-1. 明确写出会改变动作或最终生产者的未决问题；
-2. 已在允许范围内按问题检查合理证据，并在每次扩展后重评；
-3. 源码树或静态证据仍无法回答，例如实现仓外、纯运行时配置或接口契约缺失。
-
-达到 `ANALYSIS_BOUND_REACHED` 不自动等于无结论：可以给边界内保守方案，但不高于 `MEDIUM`。若未知关系决定唯一必要事实归属，则使用本结论或要求人工扩大范围；不得用 `KEEP` 掩盖证据不足。
-
-多个安全方案并存时给一个无条件 `preferred_plan`，将有明确条件的竞争方案放入 `acceptable_alternatives`。首选依据应是事实完整、生产者更少、业务语义更准确、扇出更低或减量更大，而不是先读到哪个动作。
+多个安全方案并存时，给一个无条件 `preferred_plan`；依赖未确认前提的竞争方案只放入 `acceptable_alternatives`。
