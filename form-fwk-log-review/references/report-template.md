@@ -23,15 +23,23 @@ IPC_TRIGGERED: YES | NO
 
 ## SOURCE_INVENTORY
 
-| INV_ID | SCOPE | LOCATION | HILOG | CLASSIFICATION | CANDIDATE_BASIS | LOG_ID | REASON |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| <INV-n> | <allowed scope> | [<file>:<line>](<absolute-path>:<line>) | <one HILOG macro/text> | ACTION_CANDIDATE/CONTROL_EVIDENCE/EXCLUDE | <allowed basis or N/A> | <LOG-n or -> | <source-based reason> |
+| INV_ID | SCOPE | LOCATION | HILOG | LEVEL | EVENT_ROLE | DISCOVERY_REASON |
+| --- | --- | --- | --- | --- | --- | --- |
+| <INV-n> | <allowed scope> | [<file>:<line>](<absolute-path>:<line>) | <one HILOG macro/text> | <allowed level> | <allowed role> | <why this HILOG is in the finite inventory> |
 
-`LOG-1` 必须是用户指定目标。当前函数每个 HILOG 一行；跨函数和边界只列与未决问题直接相关的位置。
+当前函数每个 HILOG 一行；跨函数和边界只列与未决问题直接相关的位置。本表不分类。
+
+## CANDIDATE_SCREEN
+
+| INV_ID | SELF_SIGNAL | RELATION_SIGNAL | RELATED_INV_IDS | STABLE_OBJECT_KEY | DEBUG_DEDUP | SCREEN_RESULT | LOG_ID | EVIDENCE |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| <INV-n> | <allowed self signal> | <allowed relation signal> | <INV-n list or NONE> | YES/NO/N/A | <allowed debug result> | ACTION_CANDIDATE/CONTROL_EVIDENCE/EXCLUDE | <LOG-n or -> | <source-based screening evidence> |
+
+每个 inventory 行恰好筛查一次；`LOG-1` 必须是用户目标。
 
 ## INVENTORY_RECONCILIATION
 
-| SCOPE | FOUND | CLASSIFIED | GATE |
+| SCOPE | FOUND | SCREENED | GATE |
 | --- | --- | --- | --- |
 | TARGET_FUNCTION | <n> | <n> | PASS/FAIL |
 | DIRECT_RETURN_HELPER | <n or N/A> | <n or N/A> | PASS/FAIL/N/A |
@@ -80,6 +88,22 @@ IPC_TRIGGERED: YES | NO
 | FACT_ID | FACT | OBLIGATION | CURRENT_PRODUCERS | FIELD_SOURCE | FINAL_PRODUCERS | POST_CHANGE_COVERAGE | ACTION |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | <FACT-n> | <fact> | <obligation> | <LOG-n list/NONE> | <source location/NONE> | <LOG-n/new location/NONE> | <allowed coverage> | <joint producer assignment> |
+
+## FIELD_AUDIT
+
+仅在拟使用 `MOVE_OR_ADD/MERGE` 时输出：
+
+| LOG_ID | SYMBOL | AVAILABLE_AT_SITE | DIAGNOSTIC_ROLE | REQUIRED | SENSITIVITY | FORMAT | SOURCE_EVIDENCE | RATIONALE |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| <LOG-n> | <identifier or NONE> | YES/NO/N/A | <allowed role> | YES/NO | <allowed sensitivity> | <allowed format> | <source link or -> | <field decision> |
+
+## MESSAGE_AUDIT
+
+对修改后仍打印的日志输出；没有时省略整节：
+
+| LOG_ID | OBSERVED_AT_SITE | CURRENT_CLAIM | OBSERVATION_MATCH | COMPLETION_OBSERVED | CLAIMS_COMPLETION | SPECIFIC_TEXT | REQUIRED_REWRITE | SOURCE_EVIDENCE |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| <LOG-n> | <actual observation> | <current message claim> | PASS/FAIL | YES/NO/UNKNOWN | YES/NO | PASS/FAIL | YES/NO | <source links> |
 
 ## ACTION_TABLE
 

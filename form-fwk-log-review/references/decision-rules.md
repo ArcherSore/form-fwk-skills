@@ -1,6 +1,6 @@
 # 最终生产者与动作判定
 
-只在 `SOURCE_INVENTORY`、`INVENTORY_RECONCILIATION` 和 `FACT_CARDS` 通过后读取。不存在“单点局部动作”；动作只能来自本文件的生产者分配。
+只在 `SOURCE_INVENTORY`、`CANDIDATE_SCREEN`、`INVENTORY_RECONCILIATION` 和 `FACT_CARDS` 通过后读取。不存在“单点局部动作”；动作只能来自本文件的生产者分配。
 
 ## 1. FACT_OWNERSHIP
 
@@ -43,14 +43,45 @@
 4. 指定最终生产者后，再处理其余日志。
 5. 同时实施全部动作并重算覆盖；覆盖失败时回到第 2 步重新分配。
 
-## 4. MERGE 与 MOVE_OR_ADD
+在写入最终 `ACTION_TABLE` 前，可在工作草稿中形成动作假设，但不得跳过下列字段与正文审计。审计失败时必须修改动作假设。
+
+## 4. FIELD_AUDIT
+
+拟使用 `MOVE_OR_ADD` 或 `MERGE` 时必须填写；纯文本合并没有字段转移时，使用一行 `SYMBOL=NONE` 明示：
+
+| LOG_ID | SYMBOL | AVAILABLE_AT_SITE | DIAGNOSTIC_ROLE | REQUIRED | SENSITIVITY | FORMAT | SOURCE_EVIDENCE | RATIONALE |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+
+- `DIAGNOSTIC_ROLE` 只使用 `OBJECT_ID / OWNER_OR_TENANT / OPERATION_MODE / RAW_ERROR / STATE / STAGE / IRRELEVANT`。
+- `AVAILABLE_AT_SITE`、`REQUIRED` 只使用 `YES/NO`；`SYMBOL=NONE` 时前者可为 `N/A`。
+- `SENSITIVITY` 只使用 `PUBLIC / PRIVATE / SECRET / UNKNOWN / N/A`；`FORMAT` 只使用 `PUBLIC / PRIVATE / HASHED / OMIT`。
+- 枚举日志点可安全取得的函数参数和相关局部变量，不枚举与事实无关的全部局部状态。
+- `REQUIRED=YES` 必须同时满足：现场可得、诊断角色非 `IRRELEVANT`、缺失会造成具体定位损失、敏感性已确认，并出现在最终 `CHANGE` 中。
+- `SECRET/UNKNOWN` 不得直接加入日志；日志字段来自变量或返回值，不来自另一条日志正文。
+- `MOVE_OR_ADD` 至少有一个 `REQUIRED=YES`；`MERGE` 若无字段转移，只允许 `SYMBOL=NONE;REQUIRED=NO;FORMAT=OMIT`。
+
+## 5. MESSAGE_AUDIT
+
+对修改后仍打印的每个 `LOG-n` 填一行；`DELETE`、最终等级为 `NONE` 和证据不足不需要：
+
+| LOG_ID | OBSERVED_AT_SITE | CURRENT_CLAIM | OBSERVATION_MATCH | COMPLETION_OBSERVED | CLAIMS_COMPLETION | SPECIFIC_TEXT | REQUIRED_REWRITE | SOURCE_EVIDENCE |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+
+- `OBSERVATION_MATCH`、`SPECIFIC_TEXT` 只使用 `PASS/FAIL`。
+- `COMPLETION_OBSERVED` 只使用 `YES/NO/UNKNOWN`；`CLAIMS_COMPLETION`、`REQUIRED_REWRITE` 只使用 `YES/NO`。
+- 正文只能描述当前位置实际观察到的事实。调用、发送、入队、调度、void 返回或局部 setter 之后，不得暗示下游业务已经完成。
+- 函数名加通用 error/success 不自动满足 `SPECIFIC_TEXT`；正文应区分实际失败阶段或结果。
+- `OBSERVATION_MATCH=FAIL`、`SPECIFIC_TEXT=FAIL`，或“声称完成但未观察完成”时，`REQUIRED_REWRITE` 必须为 `YES`，最终动作不得为 `KEEP/DEMOTE_TO_DEBUG`。
+- `REQUIRED_REWRITE=YES` 时使用 `MOVE_OR_ADD` 或 `MERGE`；只删除宏自带前缀和冗余自然语言且语义原本准确时才使用 `SHORTEN`。
+
+## 6. MERGE 与 MOVE_OR_ADD
 
 ### MOVE_OR_ADD
 
 优先比较，当：
 
 - 当前位置真实观察 `PRODUCTION_REQUIRED` 或有独立价值的 `DEBUG_ONLY`，但缺对象、错误、模式或状态；
-- 已证明的字段来源可在该位置安全取得；
+- `FIELD_AUDIT` 已证明必要字段可在该位置安全取得并符合敏感性要求；
 - 不把受理/发送/入队/未观察的 `void` 调用改写成业务完成；
 - 补全后可替代更弱的入口、helper 或 wrapper 日志。
 
@@ -64,7 +95,7 @@
 
 互斥结果不互相覆盖；它们只能分别吸收公共输入后一起替代弱入口。
 
-## 5. DELETE 五项闸门
+## 7. DELETE 五项闸门
 
 `DELETE_GATES` 必须按固定顺序写为 `FACT/OBLIGATION/FIELD/COVERAGE/JOINT`，每项只允许 `PASS/FAIL`：
 
@@ -76,7 +107,7 @@
 
 五项任一 `FAIL` 时 `ACTION` 不得为 `DELETE`。只有已证明 `NO_LOG_REQUIRED` 的普通入口/出口/成功/无结果内部步骤，才可在 `NO_COVERAGE` 下删除。
 
-## 6. 其他动作门槛
+## 8. 其他动作门槛
 
 - `SHORTEN`：事件、等级、字段和归属均正确，只删除宏已提供的函数/类/模块前缀、冗余 begin/end/successfully 或自然语言。改字段/归属时改用 `MERGE/MOVE_OR_ADD`。
 - `DEMOTE_TO_DEBUG`：只适用于 `DEBUG_ONLY` 且 `DEBUG_PROOF` 通过对应硬门槛。“可能有用”、带参数、成对入口出口或“比删除安全”均不够；重复 DEBUG、通用 call/success、无稳定对象键的循环日志，以及紧邻完整生产 ERROR 的重复 helper DEBUG 应删除。
@@ -84,7 +115,7 @@
 - `KEEP`：只当事实确需当前等级/频率生产，正文已紧凑，且合并、补字段、缩短、降级和限频均不更好。
 - `NO_DECISION_INSUFFICIENT_EVIDENCE`：明确会改变动作/生产者的未决问题，并证明已在范围内取证仍无法回答。`ANALYSIS_BOUND_REACHED` 不自动等于无结论；可给边界内保守方案，但不高于 `MEDIUM`。
 
-## 7. 修改后覆盖
+## 9. 修改后覆盖
 
 `CURRENT_COVERAGE` 只回答“移除当前日志后，其他现有 HILOG 是否保留必要事实”；目标不能自覆盖。`POST_CHANGE_COVERAGE` 同时实施全部动作，只使用 `GUARANTEED_COVERAGE / CONDITIONAL_COVERAGE / NO_COVERAGE / UNKNOWN_COVERAGE`。
 

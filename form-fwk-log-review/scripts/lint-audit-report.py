@@ -12,9 +12,13 @@ from pathlib import Path
 TABLE_COLUMNS = {
     "FAST_PATH_CHECK": ["GATE", "RESULT", "EVIDENCE"],
     "SOURCE_INVENTORY": [
-        "INV_ID", "SCOPE", "LOCATION", "HILOG", "CLASSIFICATION", "CANDIDATE_BASIS", "LOG_ID", "REASON",
+        "INV_ID", "SCOPE", "LOCATION", "HILOG", "LEVEL", "EVENT_ROLE", "DISCOVERY_REASON",
     ],
-    "INVENTORY_RECONCILIATION": ["SCOPE", "FOUND", "CLASSIFIED", "GATE"],
+    "CANDIDATE_SCREEN": [
+        "INV_ID", "SELF_SIGNAL", "RELATION_SIGNAL", "RELATED_INV_IDS", "STABLE_OBJECT_KEY", "DEBUG_DEDUP",
+        "SCREEN_RESULT", "LOG_ID", "EVIDENCE",
+    ],
+    "INVENTORY_RECONCILIATION": ["SCOPE", "FOUND", "SCREENED", "GATE"],
     "FACT_CARDS": [
         "LOG_ID", "EVENT_ROLE", "OBSERVED_FACT", "OBLIGATION", "OBLIGATION_BASIS", "BASIS_EVIDENCE",
         "BASIS_GATES", "ABSENCE_CONSEQUENCE", "DEBUG_VALUE", "DEBUG_PROOF", "CURRENT_COVERAGE",
@@ -32,6 +36,14 @@ TABLE_COLUMNS = {
         "FACT_ID", "FACT", "OBLIGATION", "CURRENT_PRODUCERS", "FIELD_SOURCE", "FINAL_PRODUCERS",
         "POST_CHANGE_COVERAGE", "ACTION",
     ],
+    "FIELD_AUDIT": [
+        "LOG_ID", "SYMBOL", "AVAILABLE_AT_SITE", "DIAGNOSTIC_ROLE", "REQUIRED", "SENSITIVITY", "FORMAT",
+        "SOURCE_EVIDENCE", "RATIONALE",
+    ],
+    "MESSAGE_AUDIT": [
+        "LOG_ID", "OBSERVED_AT_SITE", "CURRENT_CLAIM", "OBSERVATION_MATCH", "COMPLETION_OBSERVED",
+        "CLAIMS_COMPLETION", "SPECIFIC_TEXT", "REQUIRED_REWRITE", "SOURCE_EVIDENCE",
+    ],
     "ACTION_TABLE": [
         "LOG_ID", "ACTION", "FINAL_LEVEL", "FACT_IDS", "DEPENDS_ON", "DELETE_GATES", "PUBLIC", "CHANGE",
         "RATIONALE",
@@ -40,15 +52,25 @@ TABLE_COLUMNS = {
 }
 
 BASE_HEADINGS = {
-    "FAST_PATH_CHECK", "SOURCE_INVENTORY", "INVENTORY_RECONCILIATION", "FACT_CARDS", "ACTION_TABLE",
-    "POST_CHANGE_CHECK", "CONFIDENCE_GATES", "FINAL",
+    "FAST_PATH_CHECK", "SOURCE_INVENTORY", "CANDIDATE_SCREEN", "INVENTORY_RECONCILIATION", "FACT_CARDS",
+    "ACTION_TABLE", "POST_CHANGE_CHECK", "CONFIDENCE_GATES", "FINAL",
 }
 SCOPES = {"TARGET_FUNCTION", "DIRECT_RETURN_HELPER", "DIRECT_CALLER", "IPC_ACTUAL_PATH", "OTHER_REQUIRED"}
 CLASSIFICATIONS = {"ACTION_CANDIDATE", "CONTROL_EVIDENCE", "EXCLUDE"}
-CANDIDATE_BASES = {
-    "USER_TARGET", "DUPLICATE_FACT", "REQUIRED_FIELD_SOURCE", "FINAL_PRODUCER", "BECOMES_REDUNDANT",
-    "USER_REQUESTED_JOINT",
+LEVELS = {"DEBUG", "INFO", "WARN", "ERROR", "FATAL", "OTHER"}
+EVENT_ROLES = {
+    "ENTRY", "PRECONDITION", "FAILURE", "SUCCESS_OR_ACCEPTED", "COMPLETION", "ITERATION", "HELPER_RESULT",
+    "CALLER_RESULT", "BOUNDARY", "OTHER",
 }
+SELF_SIGNALS = {
+    "USER_TARGET", "GENERIC_TRACE", "PRE_COMPLETION_RESULT", "UNKEYED_REPETITION", "REPETITION_RISK",
+    "LEVEL_MISMATCH", "NONE",
+}
+RELATION_SIGNALS = {"SAME_FACT", "FIELD_CONTEXT_OVERLAP", "COMPETING_PRODUCER", "ROLE_PAIR", "NONE"}
+DEBUG_DEDUP_VALUES = {"REPEATS_PRODUCTION", "REPEATS_DEBUG", "INDEPENDENT", "N/A"}
+FIELD_ROLES = {"OBJECT_ID", "OWNER_OR_TENANT", "OPERATION_MODE", "RAW_ERROR", "STATE", "STAGE", "IRRELEVANT"}
+SENSITIVITIES = {"PUBLIC", "PRIVATE", "SECRET", "UNKNOWN", "N/A"}
+FIELD_FORMATS = {"PUBLIC", "PRIVATE", "HASHED", "OMIT"}
 OBLIGATIONS = {"PRODUCTION_REQUIRED", "DEBUG_ONLY", "NO_LOG_REQUIRED", "UNKNOWN"}
 PRODUCTION_BASES = {
     "FIRST_FAILURE_STAGE", "RAW_ERROR", "IMPORTANT_STATE_CHANGE", "SECURITY_AUDIT", "IRREVERSIBLE_ACTION",
@@ -96,6 +118,7 @@ class ReportLint:
         self.headings: dict[str, int] = {}
         self.tables: dict[str, tuple[list[str], list[dict[str, str]]]] = {}
         self.inventory_rows: dict[str, dict[str, str]] = {}
+        self.screen_rows: dict[str, dict[str, str]] = {}
         self.inventory_location_ids: dict[tuple[Path, int], str] = {}
         self.fact_card_rows: dict[str, dict[str, str]] = {}
         self.ownership_rows: dict[str, dict[str, str]] = {}
@@ -261,12 +284,11 @@ class ReportLint:
     def source_links(self, value: str) -> list[tuple[Path, int]]:
         return [self.resolve_path_line(path, line) for path, line in MARKDOWN_LINK_PATTERN.findall(value)]
 
-    def check_inventory(self) -> tuple[set[str], set[str], dict[str, int]]:
+    def check_inventory(self) -> tuple[set[str], dict[str, int]]:
         table = self.tables.get("SOURCE_INVENTORY")
         if not table:
-            return set(), set(), {}
+            return set(), {}
         inv_ids: set[str] = set()
-        log_ids: set[str] = set()
         scope_counts = {scope: 0 for scope in SCOPES}
         seen_locations: set[tuple[Path, int]] = set()
         for row in table[1]:
@@ -282,28 +304,15 @@ class ReportLint:
                 self.error(f"{inv_id}: invalid SCOPE {scope}")
             else:
                 scope_counts[scope] += 1
-            classification = row["CLASSIFICATION"]
-            if classification not in CLASSIFICATIONS:
-                self.error(f"{inv_id}: invalid CLASSIFICATION {classification}")
-            candidate_basis = row["CANDIDATE_BASIS"]
-            log_id = row["LOG_ID"]
-            if classification == "ACTION_CANDIDATE":
-                if candidate_basis not in CANDIDATE_BASES:
-                    self.error(f"{inv_id}: ACTION_CANDIDATE requires an allowed CANDIDATE_BASIS")
-                if not re.fullmatch(r"LOG-\d+", log_id):
-                    self.error(f"{inv_id}: ACTION_CANDIDATE requires one LOG-n")
-                elif log_id in log_ids:
-                    self.error(f"SOURCE_INVENTORY: duplicate LOG_ID {log_id}")
-                else:
-                    log_ids.add(log_id)
-                    self.inventory_rows[log_id] = row
-            else:
-                if candidate_basis != "N/A":
-                    self.error(f"{inv_id}: non-candidate row requires CANDIDATE_BASIS=N/A")
-                if log_id not in {"-", "NONE", "N/A"}:
-                    self.error(f"{inv_id}: non-candidate row must not receive LOG_ID {log_id}")
+            if row["LEVEL"] not in LEVELS:
+                self.error(f"{inv_id}: invalid LEVEL {row['LEVEL']}")
+            if row["EVENT_ROLE"] not in EVENT_ROLES:
+                self.error(f"{inv_id}: invalid EVENT_ROLE {row['EVENT_ROLE']}")
             if "HILOG_" not in row["HILOG"]:
                 self.error(f"{inv_id}: HILOG column must contain one HILOG_* macro")
+            macro_level = re.search(r"HILOG_(DEBUG|INFO|WARN|ERROR|FATAL)\b", row["HILOG"])
+            if macro_level and row["LEVEL"] != macro_level.group(1):
+                self.error(f"{inv_id}: LEVEL differs from HILOG macro")
             if re.search(r"\d+\s*[-–]\s*\d+", row["LOCATION"]):
                 self.error(f"{inv_id}: LOCATION must not contain a line range")
             resolved = self.source_path(row["LOCATION"])
@@ -313,8 +322,7 @@ class ReportLint:
             if resolved in seen_locations:
                 self.error(f"SOURCE_INVENTORY: duplicate source location {resolved[0]}:{resolved[1]}")
             seen_locations.add(resolved)
-            public_id = log_id if classification == "ACTION_CANDIDATE" and re.fullmatch(r"LOG-\d+", log_id) else inv_id
-            self.inventory_location_ids[resolved] = public_id
+            self.inventory_location_ids[resolved] = inv_id
             path, line_number = resolved
             if self.repo_root is not None or path.is_absolute():
                 if not path.is_file():
@@ -325,23 +333,108 @@ class ReportLint:
                         self.error(f"{inv_id}: source line out of range: {path}:{line_number}")
                     elif "HILOG_" not in source_lines[line_number - 1]:
                         self.error(f"{inv_id}: source link does not point to HILOG_*: {path}:{line_number}")
+                    else:
+                        source_level = re.search(r"HILOG_(DEBUG|INFO|WARN|ERROR|FATAL)\b", source_lines[line_number - 1])
+                        if source_level and row["LEVEL"] != source_level.group(1):
+                            self.error(f"{inv_id}: LEVEL differs from source macro at {path}:{line_number}")
 
         inv_numbers = sorted(int(INV_PATTERN.fullmatch(inv_id).group(1)) for inv_id in inv_ids if INV_PATTERN.fullmatch(inv_id))
         if inv_numbers and inv_numbers != list(range(1, len(inv_numbers) + 1)):
             self.error(f"SOURCE_INVENTORY: INV IDs must be continuous from INV-1, got {inv_numbers}")
+        return inv_ids, scope_counts
+
+    def check_candidate_screen(self, inv_ids: set[str]) -> tuple[set[str], dict[str, int]]:
+        table = self.tables.get("CANDIDATE_SCREEN")
+        screened_scope_counts = {scope: 0 for scope in SCOPES}
+        if not table:
+            return set(), screened_scope_counts
+        log_ids: set[str] = set()
+        target_rows: list[str] = []
+        for row in table[1]:
+            inv_id = row["INV_ID"]
+            if inv_id in self.screen_rows:
+                self.error(f"CANDIDATE_SCREEN: duplicate {inv_id}")
+            self.screen_rows[inv_id] = row
+            inventory = self.inventory_rows.get(inv_id)
+            if inventory is None:
+                self.error(f"CANDIDATE_SCREEN: unknown INV_ID {inv_id}")
+                continue
+            screened_scope_counts[inventory["SCOPE"]] += 1
+            self_signal, relation_signal = row["SELF_SIGNAL"], row["RELATION_SIGNAL"]
+            if self_signal not in SELF_SIGNALS:
+                self.error(f"CANDIDATE_SCREEN {inv_id}: invalid SELF_SIGNAL {self_signal}")
+            if relation_signal not in RELATION_SIGNALS:
+                self.error(f"CANDIDATE_SCREEN {inv_id}: invalid RELATION_SIGNAL {relation_signal}")
+            related = self.ids(INV_PATTERN, row["RELATED_INV_IDS"], "INV")
+            if relation_signal == "NONE":
+                if row["RELATED_INV_IDS"] != "NONE":
+                    self.error(f"CANDIDATE_SCREEN {inv_id}: RELATION_SIGNAL=NONE requires RELATED_INV_IDS=NONE")
+            else:
+                if not related or not related <= inv_ids or inv_id in related:
+                    self.error(f"CANDIDATE_SCREEN {inv_id}: relation requires valid other RELATED_INV_IDS")
+
+            role, level = inventory["EVENT_ROLE"], inventory["LEVEL"]
+            stable_key = row["STABLE_OBJECT_KEY"]
+            if role == "ITERATION":
+                if stable_key not in {"YES", "NO"}:
+                    self.error(f"CANDIDATE_SCREEN {inv_id}: ITERATION requires STABLE_OBJECT_KEY=YES/NO")
+                if stable_key == "NO" and self_signal != "UNKEYED_REPETITION":
+                    self.error(f"CANDIDATE_SCREEN {inv_id}: unkeyed iteration requires UNKEYED_REPETITION")
+            elif stable_key != "N/A":
+                self.error(f"CANDIDATE_SCREEN {inv_id}: non-iteration requires STABLE_OBJECT_KEY=N/A")
+
+            debug_dedup = row["DEBUG_DEDUP"]
+            if debug_dedup not in DEBUG_DEDUP_VALUES:
+                self.error(f"CANDIDATE_SCREEN {inv_id}: invalid DEBUG_DEDUP {debug_dedup}")
+            if level == "DEBUG":
+                if debug_dedup == "N/A":
+                    self.error(f"CANDIDATE_SCREEN {inv_id}: DEBUG requires an explicit de-dup result")
+                if debug_dedup in {"REPEATS_PRODUCTION", "REPEATS_DEBUG"}:
+                    if relation_signal != "SAME_FACT" or not related:
+                        self.error(f"CANDIDATE_SCREEN {inv_id}: repeated DEBUG requires SAME_FACT and related inventory")
+            elif debug_dedup != "N/A":
+                self.error(f"CANDIDATE_SCREEN {inv_id}: non-DEBUG requires DEBUG_DEDUP=N/A")
+
+            result, log_id = row["SCREEN_RESULT"], row["LOG_ID"]
+            if result not in CLASSIFICATIONS:
+                self.error(f"CANDIDATE_SCREEN {inv_id}: invalid SCREEN_RESULT {result}")
+            has_signal = self_signal != "NONE" or relation_signal != "NONE"
+            if has_signal and result != "ACTION_CANDIDATE":
+                self.error(f"CANDIDATE_SCREEN {inv_id}: non-NONE signal requires ACTION_CANDIDATE")
+            if not has_signal and result == "ACTION_CANDIDATE":
+                self.error(f"CANDIDATE_SCREEN {inv_id}: ACTION_CANDIDATE requires an observable signal")
+            if result == "ACTION_CANDIDATE":
+                if not re.fullmatch(r"LOG-\d+", log_id):
+                    self.error(f"CANDIDATE_SCREEN {inv_id}: ACTION_CANDIDATE requires one LOG-n")
+                elif log_id in log_ids:
+                    self.error(f"CANDIDATE_SCREEN: duplicate LOG_ID {log_id}")
+                else:
+                    log_ids.add(log_id)
+                    self.inventory_rows[log_id] = inventory
+                    self.screen_rows[log_id] = row
+                    location = self.source_path(inventory["LOCATION"])
+                    if location:
+                        self.inventory_location_ids[location] = log_id
+            elif log_id not in {"-", "NONE", "N/A"}:
+                self.error(f"CANDIDATE_SCREEN {inv_id}: non-candidate must not receive LOG_ID {log_id}")
+            if self_signal == "USER_TARGET":
+                target_rows.append(inv_id)
+                if result != "ACTION_CANDIDATE" or log_id != "LOG-1":
+                    self.error(f"CANDIDATE_SCREEN {inv_id}: USER_TARGET must be ACTION_CANDIDATE LOG-1")
+
+        if set(self.screen_rows) & inv_ids != inv_ids or len(set(self.screen_rows) & inv_ids) != len(inv_ids):
+            screened = set(self.screen_rows) & inv_ids
+            self.error(f"CANDIDATE_SCREEN INV set differs from inventory: screened={sorted(screened)}, inventory={sorted(inv_ids)}")
+        if len(target_rows) != 1:
+            self.error(f"CANDIDATE_SCREEN requires exactly one USER_TARGET, got {target_rows}")
         log_numbers = sorted(int(LOG_PATTERN.fullmatch(log_id).group(1)) for log_id in log_ids)
         if log_numbers and log_numbers != list(range(1, len(log_numbers) + 1)):
-            self.error(f"SOURCE_INVENTORY: LOG IDs must be continuous from LOG-1, got {log_numbers}")
+            self.error(f"CANDIDATE_SCREEN: LOG IDs must be continuous from LOG-1, got {log_numbers}")
         if "LOG-1" not in log_ids:
-            self.error("SOURCE_INVENTORY: user target must be ACTION_CANDIDATE LOG-1")
-        elif self.inventory_rows["LOG-1"]["CANDIDATE_BASIS"] != "USER_TARGET":
-            self.error("SOURCE_INVENTORY: LOG-1 requires CANDIDATE_BASIS=USER_TARGET")
-        for log_id in log_ids - {"LOG-1"}:
-            if self.inventory_rows[log_id]["CANDIDATE_BASIS"] == "USER_TARGET":
-                self.error(f"SOURCE_INVENTORY: only LOG-1 may use CANDIDATE_BASIS=USER_TARGET")
-        return log_ids, inv_ids, scope_counts
+            self.error("CANDIDATE_SCREEN: user target LOG-1 is missing")
+        return log_ids, screened_scope_counts
 
-    def check_reconciliation(self, scope_counts: dict[str, int]) -> None:
+    def check_reconciliation(self, scope_counts: dict[str, int], screened_scope_counts: dict[str, int]) -> None:
         table = self.tables.get("INVENTORY_RECONCILIATION")
         if not table:
             return
@@ -351,20 +444,20 @@ class ReportLint:
                 self.error(f"INVENTORY_RECONCILIATION: missing scope {scope}")
                 continue
             row = rows[scope]
-            values = (row["FOUND"], row["CLASSIFIED"], row["GATE"])
+            values = (row["FOUND"], row["SCREENED"], row["GATE"])
             if values == ("N/A", "N/A", "N/A"):
                 if scope == "TARGET_FUNCTION" or scope_counts.get(scope, 0) > 0:
                     self.error(f"INVENTORY_RECONCILIATION: {scope} cannot be N/A")
                 continue
-            if not row["FOUND"].isdigit() or not row["CLASSIFIED"].isdigit():
+            if not row["FOUND"].isdigit() or not row["SCREENED"].isdigit():
                 self.error(f"INVENTORY_RECONCILIATION: {scope} counts must be integers or all N/A")
                 continue
-            found, classified = int(row["FOUND"]), int(row["CLASSIFIED"])
+            found, screened = int(row["FOUND"]), int(row["SCREENED"])
             if found != scope_counts.get(scope, 0):
                 self.error(f"INVENTORY_RECONCILIATION: {scope} FOUND={found}, inventory has {scope_counts.get(scope, 0)}")
-            if classified != found:
-                self.error(f"INVENTORY_RECONCILIATION: {scope} FOUND != CLASSIFIED")
-            if row["GATE"] != ("PASS" if found == classified else "FAIL"):
+            if screened != screened_scope_counts.get(scope, 0) or screened != found:
+                self.error(f"INVENTORY_RECONCILIATION: {scope} FOUND != SCREENED")
+            if row["GATE"] != ("PASS" if found == screened else "FAIL"):
                 self.error(f"INVENTORY_RECONCILIATION: {scope} GATE inconsistent with counts")
 
     def check_debug_proof(self, log_id: str, event_role: str, debug_value: str, proof: str, log_ids: set[str]) -> None:
@@ -382,17 +475,17 @@ class ReportLint:
             if not match or any(self.empty_value(value) for value in match.groups()):
                 self.error(f"FACT_CARDS {log_id}: STATE_MACHINE_CONTEXT requires transition and stable object ID")
         elif debug_value == "CORRELATION_CONTEXT":
-            match = re.fullmatch(r"KEY=(.+);\s*PEERS=(.+)", proof)
+            match = re.fullmatch(r"KEY=(.+);\s*KEY_KIND=(OBJECT_ID|REQUEST_ID|TRACE_ID);\s*PEERS=(.+)", proof)
             if not match:
-                self.error(f"FACT_CARDS {log_id}: CORRELATION_CONTEXT requires KEY and PEERS")
+                self.error(f"FACT_CARDS {log_id}: CORRELATION_CONTEXT requires KEY, stable KEY_KIND, and PEERS")
             else:
-                key, peers = match.groups()
-                if key.strip().lower() in {"bundle", "bundlename", "function", "function_name", "ipc", "ipc_code", "code"}:
-                    self.error(f"FACT_CARDS {log_id}: correlation key is not independently stable")
+                key, _, peers = match.groups()
+                if self.empty_value(key):
+                    self.error(f"FACT_CARDS {log_id}: correlation key is empty")
                 peer_ids = self.ids(LOG_PATTERN, peers, "LOG")
                 if len(peer_ids) < 2 or not peer_ids <= log_ids:
                     self.error(f"FACT_CARDS {log_id}: CORRELATION_CONTEXT needs at least two valid candidate peers")
-        if "LOOP" in event_role.upper() and not re.search(r"(?:OBJECT_ID|KEY)=[^;]+", proof):
+        if event_role == "ITERATION" and not re.search(r"(?:OBJECT_ID|KEY)=[^;]+", proof):
             self.error(f"FACT_CARDS {log_id}: loop DEBUG requires a stable object key")
 
     def check_fact_cards(self, log_ids: set[str]) -> dict[str, str]:
@@ -405,6 +498,9 @@ class ReportLint:
             if log_id in rows:
                 self.error(f"FACT_CARDS: duplicate {log_id}")
             rows[log_id] = row
+            inventory = self.inventory_rows.get(log_id)
+            if inventory and row["EVENT_ROLE"] != inventory["EVENT_ROLE"]:
+                self.error(f"FACT_CARDS {log_id}: EVENT_ROLE differs from SOURCE_INVENTORY")
             obligation, basis = row["OBLIGATION"], row["OBLIGATION_BASIS"]
             basis_gates, debug_value, debug_proof = row["BASIS_GATES"], row["DEBUG_VALUE"], row["DEBUG_PROOF"]
             if obligation not in OBLIGATIONS:
@@ -462,9 +558,6 @@ class ReportLint:
             actions[log_id] = action
             if action not in ACTIONS:
                 self.error(f"ACTION_TABLE {log_id}: invalid ACTION {action}")
-            candidate_basis = self.inventory_rows.get(log_id, {}).get("CANDIDATE_BASIS")
-            if candidate_basis in {"REQUIRED_FIELD_SOURCE", "BECOMES_REDUNDANT"} and action == "KEEP":
-                self.error(f"ACTION_TABLE {log_id}: {candidate_basis} with KEEP should be CONTROL_EVIDENCE instead")
             public = row["PUBLIC"]
             if public not in {"YES", "NO"}:
                 self.error(f"ACTION_TABLE {log_id}: PUBLIC must be YES or NO")
@@ -495,14 +588,130 @@ class ReportLint:
             self.error("ACTION_TABLE: at most one non-target KEEP may use PUBLIC=YES")
         return actions
 
+    def check_field_audit(self, log_ids: set[str], actions: dict[str, str]) -> None:
+        required_logs = {log_id for log_id, action in actions.items() if action in {"MOVE_OR_ADD", "MERGE"}}
+        table = self.tables.get("FIELD_AUDIT")
+        if required_logs and not table:
+            self.error(f"FIELD_AUDIT is required for {sorted(required_logs)}")
+            return
+        if not required_logs:
+            if "FIELD_AUDIT" in self.headings:
+                self.error("FIELD_AUDIT is present without MOVE_OR_ADD/MERGE")
+            return
+        assert table is not None
+        grouped: dict[str, list[dict[str, str]]] = {}
+        seen_symbols: set[tuple[str, str]] = set()
+        for row in table[1]:
+            log_id, symbol = row["LOG_ID"], row["SYMBOL"]
+            grouped.setdefault(log_id, []).append(row)
+            if log_id not in log_ids:
+                self.error(f"FIELD_AUDIT: unknown LOG_ID {log_id}")
+            elif actions.get(log_id) not in {"MOVE_OR_ADD", "MERGE"}:
+                self.error(f"FIELD_AUDIT {log_id}: action does not transfer or merge fields")
+            key = (log_id, symbol)
+            if key in seen_symbols:
+                self.error(f"FIELD_AUDIT {log_id}: duplicate SYMBOL {symbol}")
+            seen_symbols.add(key)
+            available, required = row["AVAILABLE_AT_SITE"], row["REQUIRED"]
+            role, sensitivity, field_format = row["DIAGNOSTIC_ROLE"], row["SENSITIVITY"], row["FORMAT"]
+            if role not in FIELD_ROLES:
+                self.error(f"FIELD_AUDIT {log_id}/{symbol}: invalid DIAGNOSTIC_ROLE {role}")
+            if required not in {"YES", "NO"}:
+                self.error(f"FIELD_AUDIT {log_id}/{symbol}: REQUIRED must be YES or NO")
+            if sensitivity not in SENSITIVITIES:
+                self.error(f"FIELD_AUDIT {log_id}/{symbol}: invalid SENSITIVITY {sensitivity}")
+            if field_format not in FIELD_FORMATS:
+                self.error(f"FIELD_AUDIT {log_id}/{symbol}: invalid FORMAT {field_format}")
+            if symbol == "NONE":
+                if (available, role, required, sensitivity, field_format) != ("N/A", "IRRELEVANT", "NO", "N/A", "OMIT"):
+                    self.error(f"FIELD_AUDIT {log_id}: SYMBOL=NONE requires N/A/IRRELEVANT/NO/N/A/OMIT")
+                continue
+            if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.\[\]-]*", symbol):
+                self.error(f"FIELD_AUDIT {log_id}: invalid source identifier {symbol}")
+            if available not in {"YES", "NO"}:
+                self.error(f"FIELD_AUDIT {log_id}/{symbol}: AVAILABLE_AT_SITE must be YES or NO")
+            if not self.source_links(row["SOURCE_EVIDENCE"]):
+                self.error(f"FIELD_AUDIT {log_id}/{symbol}: SOURCE_EVIDENCE must contain a source link")
+            if required == "YES":
+                if available != "YES" or role == "IRRELEVANT":
+                    self.error(f"FIELD_AUDIT {log_id}/{symbol}: required field must be available and diagnostic")
+                if sensitivity in {"SECRET", "UNKNOWN", "N/A"} or field_format == "OMIT":
+                    self.error(f"FIELD_AUDIT {log_id}/{symbol}: required field has unsafe or unknown sensitivity/format")
+                if sensitivity == "PRIVATE" and field_format == "PUBLIC":
+                    self.error(f"FIELD_AUDIT {log_id}/{symbol}: private field cannot use PUBLIC format")
+                if symbol not in self.action_rows.get(log_id, {}).get("CHANGE", ""):
+                    self.error(f"FIELD_AUDIT {log_id}/{symbol}: required field is absent from ACTION_TABLE CHANGE")
+            if sensitivity in {"SECRET", "UNKNOWN"} and (required != "NO" or field_format != "OMIT"):
+                self.error(f"FIELD_AUDIT {log_id}/{symbol}: SECRET/UNKNOWN fields must be omitted")
+
+        if set(grouped) != required_logs:
+            self.error(f"FIELD_AUDIT LOG set differs from MOVE/MERGE actions: fields={sorted(grouped)}, required={sorted(required_logs)}")
+        for log_id in required_logs:
+            rows = grouped.get(log_id, [])
+            required_fields = [row for row in rows if row["REQUIRED"] == "YES"]
+            if actions[log_id] == "MOVE_OR_ADD" and not required_fields:
+                self.error(f"FIELD_AUDIT {log_id}: MOVE_OR_ADD requires at least one required field")
+            if actions[log_id] == "MERGE" and not required_fields and not any(row["SYMBOL"] == "NONE" for row in rows):
+                self.error(f"FIELD_AUDIT {log_id}: fieldless MERGE requires an explicit SYMBOL=NONE row")
+
+    def check_message_audit(self, log_ids: set[str], actions: dict[str, str]) -> None:
+        surviving = {
+            log_id for log_id, action in actions.items()
+            if action not in {"DELETE", "NO_DECISION_INSUFFICIENT_EVIDENCE"}
+            and self.action_rows.get(log_id, {}).get("FINAL_LEVEL") != "NONE"
+        }
+        table = self.tables.get("MESSAGE_AUDIT")
+        if surviving and not table:
+            self.error(f"MESSAGE_AUDIT is required for surviving logs {sorted(surviving)}")
+            return
+        if not surviving:
+            if "MESSAGE_AUDIT" in self.headings:
+                self.error("MESSAGE_AUDIT is present although no candidate survives")
+            return
+        assert table is not None
+        rows: dict[str, dict[str, str]] = {}
+        for row in table[1]:
+            log_id = row["LOG_ID"]
+            if log_id in rows:
+                self.error(f"MESSAGE_AUDIT: duplicate {log_id}")
+            rows[log_id] = row
+            if log_id not in log_ids:
+                self.error(f"MESSAGE_AUDIT: unknown LOG_ID {log_id}")
+            if row["OBSERVATION_MATCH"] not in {"PASS", "FAIL"}:
+                self.error(f"MESSAGE_AUDIT {log_id}: invalid OBSERVATION_MATCH")
+            if row["COMPLETION_OBSERVED"] not in {"YES", "NO", "UNKNOWN"}:
+                self.error(f"MESSAGE_AUDIT {log_id}: invalid COMPLETION_OBSERVED")
+            if row["CLAIMS_COMPLETION"] not in {"YES", "NO"}:
+                self.error(f"MESSAGE_AUDIT {log_id}: invalid CLAIMS_COMPLETION")
+            if row["SPECIFIC_TEXT"] not in {"PASS", "FAIL"}:
+                self.error(f"MESSAGE_AUDIT {log_id}: invalid SPECIFIC_TEXT")
+            if row["REQUIRED_REWRITE"] not in {"YES", "NO"}:
+                self.error(f"MESSAGE_AUDIT {log_id}: invalid REQUIRED_REWRITE")
+            if self.empty_value(row["OBSERVED_AT_SITE"]) or self.empty_value(row["CURRENT_CLAIM"]):
+                self.error(f"MESSAGE_AUDIT {log_id}: observation and current claim are required")
+            if not self.source_links(row["SOURCE_EVIDENCE"]):
+                self.error(f"MESSAGE_AUDIT {log_id}: SOURCE_EVIDENCE must contain a source link")
+            has_issue = (
+                row["OBSERVATION_MATCH"] == "FAIL"
+                or row["SPECIFIC_TEXT"] == "FAIL"
+                or (row["CLAIMS_COMPLETION"] == "YES" and row["COMPLETION_OBSERVED"] != "YES")
+            )
+            expected_rewrite = "YES" if has_issue else "NO"
+            if row["REQUIRED_REWRITE"] != expected_rewrite:
+                self.error(f"MESSAGE_AUDIT {log_id}: REQUIRED_REWRITE inconsistent with message gates")
+            if has_issue and actions.get(log_id) not in {"MOVE_OR_ADD", "MERGE"}:
+                self.error(f"MESSAGE_AUDIT {log_id}: inaccurate surviving message requires MOVE_OR_ADD/MERGE")
+        if set(rows) != surviving:
+            self.error(f"MESSAGE_AUDIT LOG set differs from surviving logs: messages={sorted(rows)}, surviving={sorted(surviving)}")
+
     def check_debug_retention(self, actions: dict[str, str]) -> None:
         for log_id, row in self.fact_card_rows.items():
             if row["OBLIGATION"] != "DEBUG_ONLY" or row["DEBUG_VALUE"] != "CORRELATION_CONTEXT":
                 continue
-            match = re.fullmatch(r"KEY=(.+);\s*PEERS=(.+)", row["DEBUG_PROOF"])
+            match = re.fullmatch(r"KEY=(.+);\s*KEY_KIND=(OBJECT_ID|REQUEST_ID|TRACE_ID);\s*PEERS=(.+)", row["DEBUG_PROOF"])
             if not match:
                 continue
-            peers = self.ids(LOG_PATTERN, match.group(2), "LOG")
+            peers = self.ids(LOG_PATTERN, match.group(3), "LOG")
             retained = {peer for peer in peers if actions.get(peer) not in {"DELETE", "NO_DECISION_INSUFFICIENT_EVIDENCE"}}
             if len(retained) < 2:
                 self.error(f"FACT_CARDS {log_id}: correlation context has fewer than two retained stages")
@@ -591,10 +800,10 @@ class ReportLint:
         if not refs <= valid:
             self.error(f"{context}: unknown inventory IDs {sorted(refs - valid)}")
         for ref in refs & inv_ids:
-            row = self.inventory_rows.get(ref)
-            if row and row["CLASSIFICATION"] == "ACTION_CANDIDATE":
-                self.error(f"{context}: candidate must be referenced by {row['LOG_ID']}, not {ref}")
-            if row and row["CLASSIFICATION"] == "EXCLUDE":
+            screen = self.screen_rows.get(ref)
+            if screen and screen["SCREEN_RESULT"] == "ACTION_CANDIDATE":
+                self.error(f"{context}: candidate must be referenced by {screen['LOG_ID']}, not {ref}")
+            if screen and screen["SCREEN_RESULT"] == "EXCLUDE":
                 self.error(f"{context}: excluded HILOG {ref} cannot be on an actual path")
         return refs
 
@@ -727,8 +936,9 @@ class ReportLint:
         if not all(heading in public_text for heading in ("## 审查结论", "## 修改方案", "## 影响")):
             self.error("public report is missing required Chinese headings")
         forbidden = {
-            "EXECUTION_MODE", "FAST_PATH_CHECK", "SOURCE_INVENTORY", "FACT_CARDS", "SCOPE_LEDGER", "IPC_MATRIX",
-            "PATH_REACHABILITY", "CONFIDENCE_GATES", "report_lint",
+            "EXECUTION_MODE", "FAST_PATH_CHECK", "SOURCE_INVENTORY", "CANDIDATE_SCREEN", "FACT_CARDS",
+            "SCOPE_LEDGER", "IPC_MATRIX", "PATH_REACHABILITY", "FIELD_AUDIT", "MESSAGE_AUDIT",
+            "CONFIDENCE_GATES", "report_lint",
         }
         for token in sorted(forbidden):
             if token in public_text:
@@ -767,10 +977,13 @@ class ReportLint:
         self.check_placeholders_and_claims()
         self.check_fast_path(mode, ipc_triggered)
         self.check_scope_ledger()
-        log_ids, inv_ids, scope_counts = self.check_inventory()
-        self.check_reconciliation(scope_counts)
+        inv_ids, scope_counts = self.check_inventory()
+        log_ids, screened_scope_counts = self.check_candidate_screen(inv_ids)
+        self.check_reconciliation(scope_counts, screened_scope_counts)
         obligations = self.check_fact_cards(log_ids)
         actions = self.check_actions(log_ids)
+        self.check_field_audit(log_ids, actions)
+        self.check_message_audit(log_ids, actions)
         self.check_debug_retention(actions)
         if mode == "FAST_PATH":
             high_risk = {key: value for key, value in obligations.items() if value in {"PRODUCTION_REQUIRED", "UNKNOWN"}}

@@ -17,16 +17,17 @@ description: 根据文件路径和行号，以单个 form_fwk HILOG 日志点为
 
 严格按下列顺序。每个 Gate 的交付物未完成时，不得进入下一个 Gate，也不得预选动作。
 
-### Gate 1：SOURCE_INVENTORY
+### Gate 1：DISCOVERY_AND_SCREEN
 
 1. 完整读取 [cluster-audit.md](references/cluster-audit.md)。
-2. 逐条列出目标函数的全部 HILOG；只列与当前未决事实、字段、覆盖或边界映射直接相关的 helper、caller、IPC/异步 HILOG。一个宏占一行，不得用行号范围合并。
-3. 每条归入 `ACTION_CANDIDATE / CONTROL_EVIDENCE / EXCLUDE`。只有满足候选硬门槛的日志获得 `LOG-n`，用户目标固定为 `LOG-1`；路径存在本身不是候选理由。
-4. 输出 `INVENTORY_RECONCILIATION`。任一适用 scope 的 `FOUND != CLASSIFIED` 时停止，不得进入事实卡。
+2. `SOURCE_INVENTORY` 只发现日志并指定等级与事件角色：逐条列出目标函数全部 HILOG，以及与未决问题直接相关的 helper、caller、IPC/异步 HILOG；此时不得分类或选动作。
+3. 为每个 `INV-n` 填写 `CANDIDATE_SCREEN`。自身或联合信号任一非 `NONE` 时必须成为 `ACTION_CANDIDATE`；两个信号均为 `NONE` 后才允许成为 `CONTROL_EVIDENCE`。
+4. DEBUG 必须填写去重结果；循环必须填写稳定对象键。生产不可见不是跳过候选筛查的理由。
+5. 输出 `INVENTORY_RECONCILIATION`。任一适用 scope 的 `FOUND != SCREENED` 时停止，不得进入事实卡。
 
 ### Gate 2：FACT_BASIS
 
-1. 只对 `ACTION_CANDIDATE` 的每个 `LOG-n` 建立事实卡，但不选动作。
+1. 只对 screen 产生的 `ACTION_CANDIDATE` 建立事实卡，但不选动作。
 2. 事实义务只允许 `PRODUCTION_REQUIRED / DEBUG_ONLY / NO_LOG_REQUIRED / UNKNOWN`。
 3. `PRODUCTION_REQUIRED` 必须同时提供受限枚举的 `OBLIGATION_BASIS`、源码证据和缺失后果；对象字段不是独立义务，`IMPORTANT_STATE_CHANGE` 必须通过四项完成观察闸门。
 4. `DEBUG_ONLY` 必须提供受限枚举的 `DEBUG_VALUE` 和对应格式的 `DEBUG_PROOF`；值为 `NONE`、通用 entry/call/success、无对象键循环或紧邻完整 ERROR 的重复 helper DEBUG 均不通过。
@@ -36,7 +37,7 @@ description: 根据文件路径和行号，以单个 form_fwk HILOG 日志点为
 
 Gate 2 完成后填写 `FAST_PATH_CHECK`。以下全部为 `PASS` 才可设置 `EXECUTION_MODE: FAST_PATH`：
 
-1. 目标完整函数的 inventory 已对账，同一操作的入口、出口、互斥结果和函数内 DEBUG 均已分类。
+1. 目标完整函数的 inventory 已对账，同一操作的入口、出口、互斥结果和函数内 DEBUG 均已完成 candidate screen。
 2. 没有操作失败、原始错误、重要状态变化、安全/审计、不可逆动作、数据完整性、用户可感知失败或 `UNKNOWN`。
 3. 没有 helper/caller 重打错误、字段互补、最终生产者竞争、循环/重试/回调/IPC/异步信号，也不依赖函数外覆盖。
 4. 全部事实为 `NO_LOG_REQUIRED`，或有明确 `DEBUG_VALUE` 的 `DEBUG_ONLY`；不需要 `MERGE/MOVE_OR_ADD/RATE_LIMIT_OR_AGGREGATE`。
@@ -59,9 +60,10 @@ Gate 2 完成后填写 `FAST_PATH_CHECK`。以下全部为 `PASS` 才可设置 `
 ### Gate 4：OWNERSHIP_AND_ACTION
 
 1. 簇和路径固定后，完整读取 [decision-rules.md](references/decision-rules.md)。
-2. 先填 `FACT_OWNERSHIP`，为每项事实指定当前与修改后生产者；再填 `ACTION_TABLE`。`CONTROL_EVIDENCE` 不得进入动作表。
-3. 每个 `ACTION_CANDIDATE` 的 `LOG-n` 在 `ACTION_TABLE` 中恰好出现一次。`DELETE` 必须通过五项闸门；被删除或降为 DEBUG 的日志不得成为生产事实的最终生产者。
-4. 返回码、事件、状态、metric 和 trace 只能证明非日志可观察性；它们不是 HILOG 覆盖生产者。
+2. 先填 `FACT_OWNERSHIP` 并形成动作假设；拟使用 `MOVE_OR_ADD/MERGE` 时填写 `FIELD_AUDIT`，对修改后仍打印的日志填写 `MESSAGE_AUDIT`，失败时修订假设。
+3. 最后填 `ACTION_TABLE`。每个 `ACTION_CANDIDATE` 恰好出现一次；`CONTROL_EVIDENCE` 不得进入动作表。
+4. `DELETE` 必须通过五项闸门；被删除或降为 DEBUG 的日志不得成为生产事实的最终生产者。
+5. 返回码、事件、状态、metric 和 trace 只能证明非日志可观察性；它们不是 HILOG 覆盖生产者。
 
 ### Gate 5：POST_CHANGE_AND_CONFIDENCE
 
@@ -73,7 +75,7 @@ Gate 2 完成后填写 `FAST_PATH_CHECK`。以下全部为 `PASS` 才可设置 `
 
 ## 范围与校验
 
-- 最多距目标函数 2 条普通调用边。`ACTION_CANDIDATE` 只由 `cluster-audit.md` 的候选硬门槛产生，不设“填满额度”；IPC matching interface/Proxy/Stub/handler 的最小 wire 映射默认只是 `CONTROL_EVIDENCE`，不得借此扫描完整服务端调用图。
+- 最多距目标函数 2 条普通调用边。`ACTION_CANDIDATE` 只由 `CANDIDATE_SCREEN` 的可观察信号产生，不得用“修改后会冗余”等未来动作反推候选；IPC matching interface/Proxy/Stub/handler 的最小 wire 映射默认只是控制证据，不得借此扫描完整服务端调用图。
 - 到界时标记 `ANALYSIS_BOUND_REACHED`，列出截断关系；未纳入日志不得支持覆盖。
 - 不得用跨进程相似文本直接覆盖或合并另一侧日志。
 - 不得仅因用户称高频就限频；必须证明重复等价性和安全分组维度。
